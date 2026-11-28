@@ -1,0 +1,565 @@
+package locksmith
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+const WorkstationDoctorSchemaVersion = "locksmith.workstation_doctor.v1"
+
+// WorkstationHygieneFinding records a zero-secret workstation credential hygiene issue.
+// Raw secret values are NEVER stored; only path, line/key, severity, short SHA-256 prefix,
+// and an actionable fix-forward remediation command are emitted.
+type WorkstationHygieneFinding struct {
+	RuleID         string `json:"rule_id"`
+	Severity       string `json:"severity"` // "critical", "high", "medium"
+	Category       string `json:"category"` // "ssh", "cloud", "package", "mcp", "shell"
+	FilePath       string `json:"file_path"`
+	Location       string `json:"location,omitempty"`
+	Summary        string `json:"summary"`
+	ValueSHA256    string `json:"value_sha256_prefix,omitempty"`
+	RemediationCmd string `json:"remediation_cmd"`
+}
+
+// WorkstationDoctorReport is the structured JSON report returned by `locksmith doctor --workstation --json`.
+type WorkstationDoctorReport struct {
+	SchemaVersion string                      `json:"schema_version"`
+	Timestamp     string                      `json:"timestamp"`
+	HomeDir       string                      `json:"home_dir"`
+	Passed        bool                        `json:"passed"`
+	ChecksRun     int                         `json:"checks_run"`
+	ChecksPassed  int                         `json:"checks_passed"`
+	Findings      []WorkstationHygieneFinding `json:"findings"`
+}
+
+var (
+	shellSecretPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|STRIPE_SECRET_KEY|VAULT_TOKEN|GEMINI_API_KEY)\s*=\s*['"]?([^\s'"#]{8,})`),
+		regexp.MustCompile(`\b(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,})`),
+	}
+	npmAuthTokenRe = regexp.MustCompile(`(?i)(_authToken|_auth|_password)\s*=\s*([^\s#]+)`)
+	netrcPassRe    = regexp.MustCompile(`(?i)\bpassword\s+(\S+)`)
+)
+
+// RunWorkstationDoctor performs a read-only, zero-secret-leak audit of local workstation
+// SSH keys, permissions, cloud/container/package dotfiles, MCP JSON configs, and shell histories.
+func RunWorkstationDoctor(homeDir string) (*WorkstationDoctorReport, error) {
+	if strings.TrimSpace(homeDir) == "" {
+		var err error
+		homeDir, err = os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("workstation doctor: failed to resolve home directory: %w", err)
+		}
+	}
+	homeDir = filepath.Clean(homeDir)
+
+	report := &WorkstationDoctorReport{
+		SchemaVersion: WorkstationDoctorSchemaVersion,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
+		HomeDir:       homeDir,
+		Findings:      []WorkstationHygieneFinding{},
+	}
+
+	checks := []func(string) []WorkstationHygieneFinding{
+		checkSSHDirectoryAndKeys,
+		checkPlaintextCloudAndContainerDotfiles,
+		checkPlaintextPackageAndDBDotfiles,
+		checkPlaintextMCPConfigs,
+		checkShellHistoryAndRCExports,
+	}
+
+	for _, fn := range checks {
+		report.ChecksRun++
+		found := fn(homeDir)
+		if len(found) == 0 {
+			report.ChecksPassed++
+		} else {
+			report.Findings = append(report.Findings, found...)
+		}
+	}
+
+	report.Passed = len(report.Findings) == 0
+	return report, nil
+}
+
+func sha256Prefix8(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
+}
+
+func checkSSHDirectoryAndKeys(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	sshDir := filepath.Join(homeDir, ".ssh")
+	fi, err := os.Lstat(sshDir)
+	if err != nil {
+		return nil
+	}
+	if runtime.GOOS != "windows" && fi.IsDir() && fi.Mode().Perm()&0077 != 0 {
+		findings = append(findings, WorkstationHygieneFinding{
+			RuleID:         "LOCKSMITH-WS-SSH-DIR-PERM",
+			Severity:       "high",
+			Category:       "ssh",
+			FilePath:       sshDir,
+			Summary:        fmt.Sprintf("~/.ssh permissions are overly permissive (%04o; expected 0700)", fi.Mode().Perm()),
+			RemediationCmd: fmt.Sprintf("chmod 700 %s", sshDir),
+		})
+	}
+
+	entries, err := os.ReadDir(sshDir)
+	if err != nil {
+		return findings
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasPrefix(name, "id_") || strings.HasSuffix(name, ".pub") {
+			continue
+		}
+		findings = append(findings, inspectSSHPrivateKey(filepath.Join(sshDir, name), name)...)
+	}
+
+	return findings
+}
+
+func inspectSSHPrivateKey(fullPath, name string) []WorkstationHygieneFinding {
+	info, err := os.Lstat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+
+	var findings []WorkstationHygieneFinding
+	shortName := strings.TrimPrefix(name, "id_")
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		findings = append(findings, WorkstationHygieneFinding{
+			RuleID:         "LOCKSMITH-WS-SSH-KEY-PERM",
+			Severity:       "critical",
+			Category:       "ssh",
+			FilePath:       fullPath,
+			Summary:        fmt.Sprintf("SSH private key %s has permissive mode %04o (expected 0600)", name, info.Mode().Perm()),
+			RemediationCmd: fmt.Sprintf("chmod 600 %s && locksmith agent migrate %s %s --shred", fullPath, shortName, fullPath),
+		})
+	}
+
+	data, rErr := os.ReadFile(fullPath)
+	if rErr != nil {
+		return findings
+	}
+	defer func() {
+		for i := range data {
+			data[i] = 0
+		}
+	}()
+
+	if bytesContainPrivateKeyHeader(data) {
+		if _, parseErr := ssh.ParseRawPrivateKey(data); parseErr == nil {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-SSH-UNENCRYPTED",
+				Severity:       "critical",
+				Category:       "ssh",
+				FilePath:       fullPath,
+				Summary:        fmt.Sprintf("Unencrypted SSH private key %s stored in plaintext on disk", name),
+				ValueSHA256:    sha256Prefix8(string(data)),
+				RemediationCmd: fmt.Sprintf("locksmith agent migrate %s %s --shred", shortName, fullPath),
+			})
+		}
+	}
+	return findings
+}
+
+func bytesContainPrivateKeyHeader(b []byte) bool {
+	s := string(b)
+	return strings.Contains(s, "BEGIN OPENSSH PRIVATE KEY") ||
+		strings.Contains(s, "BEGIN RSA PRIVATE KEY") ||
+		strings.Contains(s, "BEGIN EC PRIVATE KEY") ||
+		strings.Contains(s, "BEGIN PRIVATE KEY")
+}
+
+func checkPlaintextCloudAndContainerDotfiles(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	findings = append(findings, checkAWSCredentialsDotfile(homeDir)...)
+	findings = append(findings, checkDockerConfigDotfile(homeDir)...)
+	findings = append(findings, checkTerraformCredentialsDotfile(homeDir)...)
+	return findings
+}
+
+func checkAWSCredentialsDotfile(homeDir string) []WorkstationHygieneFinding {
+	awsCreds := filepath.Join(homeDir, ".aws", "credentials")
+	lines, err := readFileLinesSafe(awsCreds)
+	if err != nil {
+		return nil
+	}
+	for idx, line := range lines {
+		k, v, ok := parseSimpleYAMLKV(line)
+		if !ok {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if (lk == "aws_secret_access_key" || lk == "aws_session_token") && stringLooksPlaintextSecret(v) {
+			return []WorkstationHygieneFinding{{
+				RuleID:         "LOCKSMITH-WS-AWS-PLAINTEXT",
+				Severity:       "critical",
+				Category:       "cloud",
+				FilePath:       awsCreds,
+				Location:       fmt.Sprintf("line %d (%s)", idx+1, lk),
+				Summary:        "Plaintext AWS secret key detected in ~/.aws/credentials",
+				ValueSHA256:    sha256Prefix8(v),
+				RemediationCmd: "locksmith add aws/default/secret_access_key && configure credential_process = locksmith aws-creds default",
+			}}
+		}
+	}
+	return nil
+}
+
+func checkDockerConfigDotfile(homeDir string) []WorkstationHygieneFinding {
+	dockerCfg := filepath.Join(homeDir, ".docker", "config.json")
+	raw, err := os.ReadFile(dockerCfg)
+	if err != nil {
+		return nil
+	}
+	defer func() {
+		for i := range raw {
+			raw[i] = 0
+		}
+	}()
+	var parsed struct {
+		Auths map[string]struct {
+			Auth string `json:"auth"`
+		} `json:"auths"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	var findings []WorkstationHygieneFinding
+	for reg, entry := range parsed.Auths {
+		if strings.TrimSpace(entry.Auth) == "" {
+			continue
+		}
+		findings = append(findings, WorkstationHygieneFinding{
+			RuleID:         "LOCKSMITH-WS-DOCKER-PLAINTEXT",
+			Severity:       "high",
+			Category:       "cloud",
+			FilePath:       dockerCfg,
+			Location:       fmt.Sprintf("auths.%s.auth", reg),
+			Summary:        fmt.Sprintf("Base64-encoded plaintext Docker credential for %s in ~/.docker/config.json", reg),
+			ValueSHA256:    sha256Prefix8(entry.Auth),
+			RemediationCmd: `set "credsStore": "locksmith" in ~/.docker/config.json and remove auths.*.auth`,
+		})
+	}
+	return findings
+}
+
+func checkTerraformCredentialsDotfile(homeDir string) []WorkstationHygieneFinding {
+	tfCreds := filepath.Join(homeDir, ".terraform.d", "credentials.tfrc.json")
+	raw, err := os.ReadFile(tfCreds)
+	if err != nil {
+		return nil
+	}
+	defer func() {
+		for i := range raw {
+			raw[i] = 0
+		}
+	}()
+	var parsed struct {
+		Credentials map[string]map[string]any `json:"credentials"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	var findings []WorkstationHygieneFinding
+	for host, fields := range parsed.Credentials {
+		if tok, ok := fields["token"].(string); ok && stringLooksPlaintextSecret(tok) {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-TERRAFORM-PLAINTEXT",
+				Severity:       "high",
+				Category:       "cloud",
+				FilePath:       tfCreds,
+				Location:       fmt.Sprintf("credentials.%s.token", host),
+				Summary:        fmt.Sprintf("Plaintext Terraform registry token for %s on disk", host),
+				ValueSHA256:    sha256Prefix8(tok),
+				RemediationCmd: "locksmith integrations doctor terraform && migrate token to Locksmith",
+			})
+		}
+	}
+	return findings
+}
+
+func checkPlaintextPackageAndDBDotfiles(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	findings = append(findings, checkNpmrcDotfile(homeDir)...)
+	findings = append(findings, checkPypircDotfile(homeDir)...)
+	findings = append(findings, checkNetrcDotfile(homeDir)...)
+	findings = append(findings, checkGitCredentialsDotfile(homeDir)...)
+	findings = append(findings, checkCargoAndGemDotfiles(homeDir)...)
+	findings = append(findings, checkPgpassDotfile(homeDir)...)
+	return findings
+}
+
+func checkNpmrcDotfile(homeDir string) []WorkstationHygieneFinding {
+	npmrc := filepath.Join(homeDir, ".npmrc")
+	lines, err := readFileLinesSafe(npmrc)
+	if err != nil {
+		return nil
+	}
+	var findings []WorkstationHygieneFinding
+	for idx, line := range lines {
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") || strings.HasPrefix(trim, ";") {
+			continue
+		}
+		m := npmAuthTokenRe.FindStringSubmatch(trim)
+		if len(m) != 3 {
+			continue
+		}
+		val := strings.TrimSpace(m[2])
+		if val != "" && !strings.HasPrefix(val, "${") && !strings.HasPrefix(val, "locksmith://") {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-NPMRC-PLAINTEXT",
+				Severity:       "high",
+				Category:       "package",
+				FilePath:       npmrc,
+				Location:       fmt.Sprintf("line %d (%s)", idx+1, m[1]),
+				Summary:        "Plaintext npm registry token in ~/.npmrc",
+				ValueSHA256:    sha256Prefix8(val),
+				RemediationCmd: "locksmith add npm/token && use ${NPM_TOKEN} via locksmith run -- npm",
+			})
+		}
+	}
+	return findings
+}
+
+func checkPypircDotfile(homeDir string) []WorkstationHygieneFinding {
+	pypirc := filepath.Join(homeDir, ".pypirc")
+	lines, err := readFileLinesSafe(pypirc)
+	if err != nil {
+		return nil
+	}
+	var findings []WorkstationHygieneFinding
+	for idx, line := range lines {
+		k, v, ok := parseSimpleYAMLKV(line)
+		if ok && strings.EqualFold(k, "password") && stringLooksPlaintextSecret(v) {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-PYPIRC-PLAINTEXT",
+				Severity:       "high",
+				Category:       "package",
+				FilePath:       pypirc,
+				Location:       fmt.Sprintf("line %d (password)", idx+1),
+				Summary:        "Plaintext PyPI password/token in ~/.pypirc",
+				ValueSHA256:    sha256Prefix8(v),
+				RemediationCmd: "locksmith add pypi/token && remove password from ~/.pypirc",
+			})
+		}
+	}
+	return findings
+}
+
+func checkNetrcDotfile(homeDir string) []WorkstationHygieneFinding {
+	netrc := filepath.Join(homeDir, ".netrc")
+	lines, err := readFileLinesSafe(netrc)
+	if err != nil {
+		return nil
+	}
+	var findings []WorkstationHygieneFinding
+	for idx, line := range lines {
+		if m := netrcPassRe.FindStringSubmatch(line); len(m) == 2 && stringLooksPlaintextSecret(m[1]) {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-NETRC-PLAINTEXT",
+				Severity:       "high",
+				Category:       "package",
+				FilePath:       netrc,
+				Location:       fmt.Sprintf("line %d (password)", idx+1),
+				Summary:        "Plaintext password in ~/.netrc",
+				ValueSHA256:    sha256Prefix8(m[1]),
+				RemediationCmd: "migrate credentials from ~/.netrc into Locksmith and shred ~/.netrc",
+			})
+		}
+	}
+	return findings
+}
+
+func checkGitCredentialsDotfile(homeDir string) []WorkstationHygieneFinding {
+	gitCreds := filepath.Join(homeDir, ".git-credentials")
+	lines, err := readFileLinesSafe(gitCreds)
+	if err != nil {
+		return nil
+	}
+	for idx, line := range lines {
+		t := strings.TrimSpace(line)
+		if t != "" && !strings.HasPrefix(t, "#") && strings.Contains(t, "://") && strings.Contains(t, "@") {
+			return []WorkstationHygieneFinding{{
+				RuleID:         "LOCKSMITH-WS-GIT-CREDENTIALS",
+				Severity:       "critical",
+				Category:       "package",
+				FilePath:       gitCreds,
+				Location:       fmt.Sprintf("line %d", idx+1),
+				Summary:        "Plaintext Git credentials stored in ~/.git-credentials",
+				ValueSHA256:    sha256Prefix8(t),
+				RemediationCmd: "git config --global credential.helper locksmith && rm -P ~/.git-credentials",
+			}}
+		}
+	}
+	return nil
+}
+
+func checkCargoAndGemDotfiles(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	for _, rel := range []string{
+		filepath.Join(".cargo", "credentials"),
+		filepath.Join(".cargo", "credentials.toml"),
+		filepath.Join(".gem", "credentials"),
+	} {
+		p := filepath.Join(homeDir, rel)
+		lines, err := readFileLinesSafe(p)
+		if err != nil {
+			continue
+		}
+		for idx, line := range lines {
+			k, v, ok := parseSimpleYAMLKV(line)
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if ok && (strings.Contains(lk, "token") || strings.Contains(lk, "api_key")) && stringLooksPlaintextSecret(v) {
+				findings = append(findings, WorkstationHygieneFinding{
+					RuleID:         "LOCKSMITH-WS-PKG-CREDENTIALS",
+					Severity:       "high",
+					Category:       "package",
+					FilePath:       p,
+					Location:       fmt.Sprintf("line %d (%s)", idx+1, lk),
+					Summary:        fmt.Sprintf("Plaintext registry credential in ~/%s", filepath.ToSlash(rel)),
+					ValueSHA256:    sha256Prefix8(v),
+					RemediationCmd: fmt.Sprintf("import into Locksmith and remove plaintext token from %s", p),
+				})
+				break
+			}
+		}
+	}
+	return findings
+}
+
+func checkPgpassDotfile(homeDir string) []WorkstationHygieneFinding {
+	pgpass := filepath.Join(homeDir, ".pgpass")
+	lines, err := readFileLinesSafe(pgpass)
+	if err != nil {
+		return nil
+	}
+	for idx, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if parts := strings.Split(t, ":"); len(parts) >= 5 && strings.TrimSpace(parts[4]) != "" {
+			return []WorkstationHygieneFinding{{
+				RuleID:         "LOCKSMITH-WS-PGPASS-PLAINTEXT",
+				Severity:       "high",
+				Category:       "package",
+				FilePath:       pgpass,
+				Location:       fmt.Sprintf("line %d", idx+1),
+				Summary:        "Plaintext PostgreSQL password detected in ~/.pgpass",
+				ValueSHA256:    sha256Prefix8(parts[4]),
+				RemediationCmd: "store PGPASSWORD in Locksmith and run psql via locksmith run -- psql",
+			}}
+		}
+	}
+	return nil
+}
+
+func checkPlaintextMCPConfigs(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	candidates := []string{
+		filepath.Join(homeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+		filepath.Join(homeDir, ".config", "claude", "claude_desktop_config.json"),
+		filepath.Join(homeDir, ".cursor", "mcp.json"),
+		filepath.Join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+	}
+
+	aiProf := defaultIntegrationHardeningProfiles["ai"]
+	for _, p := range candidates {
+		found, err := findPlaintextInFile(p, aiProf)
+		if err != nil {
+			continue
+		}
+		for _, f := range found {
+			findings = append(findings, WorkstationHygieneFinding{
+				RuleID:         "LOCKSMITH-WS-MCP-PLAINTEXT",
+				Severity:       "high",
+				Category:       "mcp",
+				FilePath:       f.FilePath,
+				Location:       f.KeyPath,
+				Summary:        fmt.Sprintf("Plaintext secret key %q in MCP config %s", f.KeyPath, filepath.Base(f.FilePath)),
+				RemediationCmd: "locksmith mcp wrap -- <mcp-server-cmd>  # replace plaintext env secret with locksmith:// ref",
+			})
+		}
+	}
+	return findings
+}
+
+func checkShellHistoryAndRCExports(homeDir string) []WorkstationHygieneFinding {
+	var findings []WorkstationHygieneFinding
+	targets := []string{
+		".zsh_history",
+		".bash_history",
+		".zshrc",
+		".zshenv",
+		".bashrc",
+	}
+
+	for _, rel := range targets {
+		p := filepath.Join(homeDir, rel)
+		lines, err := readFileLinesSafe(p)
+		if err != nil {
+			continue
+		}
+		for idx, line := range lines {
+			trim := strings.TrimSpace(line)
+			if trim == "" || strings.HasPrefix(trim, "#") {
+				continue
+			}
+			for _, re := range shellSecretPatterns {
+				if m := re.FindStringSubmatch(trim); len(m) > 0 {
+					val := m[len(m)-1]
+					if strings.HasPrefix(val, "$") || strings.HasPrefix(val, "locksmith://") {
+						continue
+					}
+					findings = append(findings, WorkstationHygieneFinding{
+						RuleID:         "LOCKSMITH-WS-SHELL-SECRET",
+						Severity:       "high",
+						Category:       "shell",
+						FilePath:       p,
+						Location:       fmt.Sprintf("line %d", idx+1),
+						Summary:        fmt.Sprintf("Plaintext secret token or export detected in ~/%s", rel),
+						ValueSHA256:    sha256Prefix8(val),
+						RemediationCmd: fmt.Sprintf("scrub line %d in %s and inject secrets dynamically via locksmith run", idx+1, p),
+					})
+					break
+				}
+			}
+		}
+	}
+	return findings
+}
+
+func readFileLinesSafe(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var lines []string
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	return lines, scanner.Err()
+}

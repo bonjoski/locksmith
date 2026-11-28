@@ -24,6 +24,11 @@ var rootCmd = &cobra.Command{
 	Short:   "A hardware-bound biometric credential manager",
 	Version: locksmith.Version,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// Read-only diagnostic and version commands must never trigger Touch ID or keychain init.
+		if cmd.Name() == "doctor" || cmd.Name() == "version" {
+			return nil
+		}
+
 		// Initialize Config
 		if cfg == nil {
 			var err error
@@ -76,6 +81,15 @@ func Execute(v string) {
 		if len(os.Args) < 2 || os.Args[1] != "credential" {
 			newArgs := make([]string, 0, len(os.Args)+1)
 			newArgs = append(newArgs, os.Args[0], "credential")
+			newArgs = append(newArgs, os.Args[1:]...)
+			os.Args = newArgs
+		}
+	}
+	// If run as docker-credential-locksmith, insert "docker-cred" subcommand argument
+	if filepath.Base(os.Args[0]) == "docker-credential-locksmith" {
+		if len(os.Args) < 2 || os.Args[1] != "docker-cred" {
+			newArgs := make([]string, 0, len(os.Args)+1)
+			newArgs = append(newArgs, os.Args[0], "docker-cred")
 			newArgs = append(newArgs, os.Args[1:]...)
 			os.Args = newArgs
 		}

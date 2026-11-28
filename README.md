@@ -90,6 +90,7 @@ Every primary developer use case is backed by dedicated, copy-pasteable recipes 
 | **Sovereign Local SPIFFE CA** | Issue short-lived mTLS X.509 SVID certificates for local microservices:<br/>`locksmith ca issue --spiffe-id spiffe://local.dev/workload/api` | [Guide](docs/use-cases/04-spiffe-svid-issuance.md) |
 | **60-Second Plaintext `.env` Migration (UB-CLI-v2)** | Import `.env` into Touch ID keychain in one amortized batch, harden `.gitignore`, and zero-overwrite shred `.env` (rejects symlinks fail-closed):<br/>`locksmith migrate .env` (`--why` / `--json` / `--keep-source`) | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
 | **Automated Plaintext `.env` Migration** | Scan legacy projects and migrate `.env` files into biometric storage:<br/>`locksmith doctor --migrate` | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
+| **Workstation SSH Enclave Custody, Cloud Plugins & Hygiene Doctor** | Run peer-attested `0600` SSH agent + Secure Enclave P-256 keys, shred plaintext `~/.ssh` keys, replace `~/.aws/credentials`/`~/.docker/config.json`/kube tokens with native plugins, and audit host dotfiles with zero raw secret output:<br/>`locksmith agent start` / `locksmith agent migrate <name> <key> --shred` / `locksmith aws-creds <profile>` / `locksmith doctor --workstation` | [Guide](docs/use-cases/workstation-ssh-and-cloud-custody.md) |
 
 ---
 

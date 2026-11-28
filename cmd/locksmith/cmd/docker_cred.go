@@ -1,0 +1,181 @@
+package cmd
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/bonjoski/locksmith/v2/pkg/slice"
+	"github.com/spf13/cobra"
+)
+
+// DockerCredential implements the Docker credsStore JSON payload schema.
+type DockerCredential struct {
+	ServerURL string `json:"ServerURL"`
+	Username  string `json:"Username"`
+	Secret    string `json:"Secret"`
+}
+
+const (
+	dockerServersIndexKey = "docker/_servers"
+	maxDockerCredInput    = 64 * 1024
+)
+
+var dockerCredCmd = &cobra.Command{
+	Use:   "docker-cred <get|store|erase|list>",
+	Short: "Docker credential helper (docker-credential-locksmith) eliminating plaintext ~/.docker/config.json auths",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if ls == nil {
+			return errors.New("locksmith vault is not initialized")
+		}
+		action := strings.ToLower(strings.TrimSpace(args[0]))
+		switch action {
+		case "store":
+			return handleDockerCredStore(cmd.InOrStdin())
+		case "get":
+			return handleDockerCredGet(cmd.InOrStdin(), cmd.OutOrStdout())
+		case "erase":
+			return handleDockerCredErase(cmd.InOrStdin())
+		case "list":
+			return handleDockerCredList(cmd.OutOrStdout())
+		case "version":
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), rootCmd.Version)
+			return nil
+		default:
+			return fmt.Errorf("unsupported docker-cred action %q (expected: get, store, erase, list)", args[0])
+		}
+	},
+}
+
+func normalizeDockerServerURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", errors.New("docker-cred: ServerURL must not be empty")
+	}
+	if strings.ContainsAny(u, "\x00\r\n") {
+		return "", errors.New("docker-cred: illegal control character in ServerURL")
+	}
+	return u, nil
+}
+
+func dockerSecretKeyForServer(serverURL string) string {
+	sum := sha256.Sum256([]byte(serverURL))
+	return "docker/reg/" + hex.EncodeToString(sum[:16])
+}
+
+func loadDockerServerIndex() map[string]string {
+	idx := make(map[string]string)
+	opts := ls.Options
+	opts.AuditIdentity = "docker:credsStore:list"
+	if data, err := ls.GetWithOptions(dockerServersIndexKey, opts); err == nil && len(data) > 0 {
+		_ = json.Unmarshal(data, &idx)
+	}
+	return idx
+}
+
+func saveDockerServerIndex(idx map[string]string) error {
+	raw, err := json.Marshal(idx)
+	if err != nil {
+		return err
+	}
+	forever := time.Now().Add(365 * 24 * time.Hour * 10)
+	return ls.SetWithBiometrics(dockerServersIndexKey, raw, forever, false)
+}
+
+func handleDockerCredStore(r io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
+	if err != nil {
+		return fmt.Errorf("docker-cred store: failed to read stdin: %w", err)
+	}
+	defer slice.ExplicitBzero(raw)
+
+	var cred DockerCredential
+	if err := json.Unmarshal(raw, &cred); err != nil {
+		return fmt.Errorf("docker-cred store: invalid JSON payload: %w", err)
+	}
+	serverURL, err := normalizeDockerServerURL(cred.ServerURL)
+	if err != nil {
+		return err
+	}
+	cred.ServerURL = serverURL
+
+	payload, err := json.Marshal(cred)
+	if err != nil {
+		return err
+	}
+	defer slice.ExplicitBzero(payload)
+
+	forever := time.Now().Add(365 * 24 * time.Hour * 10)
+	if err := ls.SetWithBiometrics(dockerSecretKeyForServer(serverURL), payload, forever, globalBiometricReqs); err != nil {
+		return fmt.Errorf("docker-cred store: failed to persist credential: %w", err)
+	}
+
+	idx := loadDockerServerIndex()
+	idx[serverURL] = cred.Username
+	return saveDockerServerIndex(idx)
+}
+
+func handleDockerCredGet(r io.Reader, w io.Writer) error {
+	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
+	if err != nil {
+		return fmt.Errorf("docker-cred get: failed to read stdin: %w", err)
+	}
+	serverURL, err := normalizeDockerServerURL(string(raw))
+	if err != nil {
+		return err
+	}
+
+	opts := ls.Options
+	if opts.AuditIdentity == "" {
+		opts.AuditIdentity = "docker:credsStore:get"
+	}
+	data, err := ls.GetWithOptions(dockerSecretKeyForServer(serverURL), opts)
+	if err != nil || len(data) == 0 {
+		return fmt.Errorf("credentials not found in native keychain for %s", serverURL)
+	}
+	defer slice.ExplicitBzero(data)
+
+	var cred DockerCredential
+	if err := json.Unmarshal(data, &cred); err != nil {
+		return fmt.Errorf("docker-cred get: corrupt vault entry: %w", err)
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(cred)
+}
+
+func handleDockerCredErase(r io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
+	if err != nil {
+		return fmt.Errorf("docker-cred erase: failed to read stdin: %w", err)
+	}
+	serverURL, err := normalizeDockerServerURL(string(raw))
+	if err != nil {
+		return err
+	}
+
+	_ = ls.Delete(dockerSecretKeyForServer(serverURL))
+	idx := loadDockerServerIndex()
+	if _, exists := idx[serverURL]; exists {
+		delete(idx, serverURL)
+		return saveDockerServerIndex(idx)
+	}
+	return nil
+}
+
+func handleDockerCredList(w io.Writer) error {
+	idx := loadDockerServerIndex()
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(idx)
+}
+
+func init() {
+	rootCmd.AddCommand(dockerCredCmd)
+}

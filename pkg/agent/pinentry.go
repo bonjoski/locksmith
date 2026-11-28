@@ -74,7 +74,7 @@ func RunPinentryWithIO(r io.Reader, w io.Writer, ls *locksmith.Locksmith) error 
 		return err
 	}
 
-	var safeDesc, safePrompt string
+	var safeDesc, safePrompt, activeKeygrip string
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -82,6 +82,15 @@ func RunPinentryWithIO(r io.Reader, w io.Writer, ls *locksmith.Locksmith) error 
 		case strings.HasPrefix(line, "BYE"):
 			_, _ = fmt.Fprintln(w, "OK")
 			return scanner.Err()
+		case line == "RESET":
+			safeDesc = ""
+			safePrompt = ""
+			activeKeygrip = ""
+			_, _ = fmt.Fprintln(w, "OK")
+		case strings.HasPrefix(line, "SETKEYINFO ") || line == "SETKEYINFO":
+			rawInfo := strings.TrimSpace(strings.TrimPrefix(line, "SETKEYINFO"))
+			activeKeygrip = sanitizeAssuanKeygrip(rawInfo)
+			_, _ = fmt.Fprintln(w, "OK")
 		case strings.HasPrefix(line, "SETDESC ") || line == "SETDESC":
 			safeDesc = AssuanPercentEncode(strings.TrimPrefix(line, "SETDESC "))
 			_ = safeDesc
@@ -91,35 +100,75 @@ func RunPinentryWithIO(r io.Reader, w io.Writer, ls *locksmith.Locksmith) error 
 			_ = safePrompt
 			_, _ = fmt.Fprintln(w, "OK")
 		case strings.HasPrefix(line, "GETPIN"):
-			if ls == nil {
-				_, _ = fmt.Fprintln(w, "ERR 111 General error: locksmith instance is nil")
-				continue
-			}
-			opts := ls.Options
-			if opts.AuditIdentity == "" {
-				opts.AuditIdentity = "gpg:pinentry"
-			}
-			passphraseBytes, err := ls.GetWithOptions("gpg/passphrase", opts)
-			if err != nil {
-				_, _ = fmt.Fprintf(w, "ERR 111 General error: %s\n", AssuanPercentEncode(err.Error()))
-				continue
-			}
-
-			escaped := encodeAssuanDataBytes(passphraseBytes)
-			slice.ExplicitBzero(passphraseBytes)
-
-			lineBuf := make([]byte, 0, len(escaped)+3)
-			lineBuf = append(lineBuf, 'D', ' ')
-			lineBuf = append(lineBuf, escaped...)
-			lineBuf = append(lineBuf, '\n')
-			slice.ExplicitBzero(escaped)
-
-			_, _ = w.Write(lineBuf)
-			slice.ExplicitBzero(lineBuf)
-			_, _ = fmt.Fprintln(w, "OK")
+			handlePinentryGetPin(w, ls, activeKeygrip)
 		default:
 			_, _ = fmt.Fprintln(w, "OK")
 		}
 	}
 	return scanner.Err()
+}
+
+func handlePinentryGetPin(w io.Writer, ls *locksmith.Locksmith, activeKeygrip string) {
+	if ls == nil {
+		_, _ = fmt.Fprintln(w, "ERR 111 General error: locksmith instance is nil")
+		return
+	}
+	opts := ls.Options
+	if opts.AuditIdentity == "" {
+		opts.AuditIdentity = "gpg:pinentry"
+	}
+
+	var passphraseBytes []byte
+	var err error
+	if activeKeygrip != "" {
+		passphraseBytes, err = ls.GetWithOptions("gpg/key/"+activeKeygrip, opts)
+	}
+	if len(passphraseBytes) == 0 {
+		passphraseBytes, err = ls.GetWithOptions("gpg/passphrase", opts)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "ERR 111 General error: %s\n", AssuanPercentEncode(err.Error()))
+		return
+	}
+
+	escaped := encodeAssuanDataBytes(passphraseBytes)
+	slice.ExplicitBzero(passphraseBytes)
+
+	lineBuf := make([]byte, 0, len(escaped)+3)
+	lineBuf = append(lineBuf, 'D', ' ')
+	lineBuf = append(lineBuf, escaped...)
+	lineBuf = append(lineBuf, '\n')
+	slice.ExplicitBzero(escaped)
+
+	_, _ = w.Write(lineBuf)
+	slice.ExplicitBzero(lineBuf)
+	_, _ = fmt.Fprintln(w, "OK")
+}
+
+func isSafeKeygripByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'
+}
+
+// sanitizeAssuanKeygrip extracts a safe GPG keygrip identifier from Assuan SETKEYINFO
+// (e.g. "n/DEADBEEF..." or "DEADBEEF..."), rejecting path traversal or control chars.
+func sanitizeAssuanKeygrip(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "--clear" {
+		return ""
+	}
+	if len(s) > 2 && s[1] == '/' {
+		s = s[2:]
+	}
+	if idx := strings.IndexAny(s, " \t\r\n"); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" || len(s) > 128 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		if !isSafeKeygripByte(s[i]) {
+			return ""
+		}
+	}
+	return s
 }

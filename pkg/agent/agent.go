@@ -2,31 +2,62 @@ package agent
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
+	"github.com/bonjoski/locksmith/v2/pkg/slice"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
 
 type LocksmithAgent struct {
-	ls *locksmith.Locksmith
+	ls      *locksmith.Locksmith
+	cfg     AgentConfig
+	enclave EnclaveProvider
 }
 
 func NewLocksmithAgent(ls *locksmith.Locksmith) *LocksmithAgent {
-	return &LocksmithAgent{ls: ls}
+	return &LocksmithAgent{
+		ls:      ls,
+		enclave: DefaultEnclaveProvider{},
+	}
+}
+
+// NewLocksmithAgentWithConfig constructs a hardened LocksmithAgent with peer-caller attestation
+// and optional Secure Enclave signing (RFC-2026-11-28-72).
+func NewLocksmithAgentWithConfig(ls *locksmith.Locksmith, cfg AgentConfig) *LocksmithAgent {
+	return &LocksmithAgent{
+		ls:      ls,
+		cfg:     cfg,
+		enclave: DefaultEnclaveProvider{},
+	}
+}
+
+// SetEnclaveProvider overrides the hardware Secure Enclave provider (primarily for testing).
+func (a *LocksmithAgent) SetEnclaveProvider(p EnclaveProvider) {
+	if p == nil {
+		a.enclave = DefaultEnclaveProvider{}
+		return
+	}
+	a.enclave = p
 }
 
 type SSHKeyRecord struct {
 	Name      string `json:"name"`
 	PublicKey string `json:"public_key"`
+	Enclave   bool   `json:"enclave,omitempty"`
+	KeyTag    string `json:"key_tag,omitempty"`
 }
 
 func getSSHKeysPath() (string, error) {
@@ -35,10 +66,14 @@ func getSSHKeysPath() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(home, ".locksmith")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := ensureSecureDir(dir); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "ssh_keys.json"), nil
+	keysPath := filepath.Join(dir, "ssh_keys.json")
+	if fi, err := os.Lstat(keysPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: %q is a symlink", ErrSymlinkSocketRefused, keysPath)
+	}
+	return keysPath, nil
 }
 
 func LoadSSHKeyRecords() ([]SSHKeyRecord, error) {
@@ -72,6 +107,170 @@ func SaveSSHKeyRecords(records []SSHKeyRecord) error {
 	return os.WriteFile(path, data, 0600)
 }
 
+func upsertSSHKeyRecord(rec SSHKeyRecord) error {
+	records, err := LoadSSHKeyRecords()
+	if err != nil {
+		return fmt.Errorf("failed to load public key records: %w", err)
+	}
+	exists := false
+	for i, existing := range records {
+		if existing.Name == rec.Name {
+			records[i] = rec
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		records = append(records, rec)
+	}
+	if err := SaveSSHKeyRecords(records); err != nil {
+		return fmt.Errorf("failed to save public key records: %w", err)
+	}
+	return nil
+}
+
+func validateMigrationInputs(ls *locksmith.Locksmith, keyPath, name string) (string, string, error) {
+	if ls == nil {
+		return "", "", errors.New("locksmith instance is nil")
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || strings.ContainsAny(cleanName, "/\\\x00 \t\r\n") {
+		return "", "", fmt.Errorf("invalid SSH key name %q", name)
+	}
+	cleanPath := filepath.Clean(strings.TrimSpace(keyPath))
+	if cleanPath == "" || cleanPath == "." {
+		return "", "", errors.New("private key path must not be empty")
+	}
+	fi, err := os.Lstat(cleanPath)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to stat private key %q: %w", cleanPath, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", "", fmt.Errorf("%w: refusing to migrate symlinked key %q", ErrSymlinkSocketRefused, cleanPath)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", "", fmt.Errorf("private key path %q is not a regular file", cleanPath)
+	}
+	return cleanPath, cleanName, nil
+}
+
+func parsePrivateKeyForVault(privBytes, passphrase []byte, cleanName string) (pubKeyStr string, vaultBytes []byte, err error) {
+	var privKey interface{}
+	if len(passphrase) > 0 {
+		privKey, err = ssh.ParseRawPrivateKeyWithPassphrase(privBytes, passphrase)
+	} else {
+		privKey, err = ssh.ParseRawPrivateKey(privBytes)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to parse private key: %w", err)
+	}
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		return "", nil, errors.New("private key does not support public key derivation")
+	}
+	pubKey, err := ssh.NewPublicKey(signer.Public())
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to derive public key: %w", err)
+	}
+	pubKeyStr = string(ssh.MarshalAuthorizedKey(pubKey))
+
+	if len(passphrase) > 0 {
+		block, mErr := ssh.MarshalPrivateKey(privKey, cleanName)
+		if mErr != nil {
+			return "", nil, fmt.Errorf("failed to marshal decrypted private key: %w", mErr)
+		}
+		vaultBytes = pem.EncodeToMemory(block)
+		slice.ExplicitBzero(block.Bytes)
+	} else {
+		vaultBytes = make([]byte, len(privBytes))
+		copy(vaultBytes, privBytes)
+	}
+	return pubKeyStr, vaultBytes, nil
+}
+
+// MigrateKey imports an existing OpenSSH private key (including passphrase-protected keys)
+// into Locksmith biometric storage, writes only the public key to ~/.locksmith/ssh_keys.json,
+// and optionally overwrites with zeros + unlinks the plaintext private key file when shred=true
+// while preserving any accompanying <keyPath>.pub file.
+func MigrateKey(ls *locksmith.Locksmith, keyPath, name string, passphrase []byte, shred bool) (*SSHKeyRecord, error) {
+	cleanPath, cleanName, err := validateMigrationInputs(ls, keyPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	privBytes, err := os.ReadFile(cleanPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read private key file: %w", err)
+	}
+	defer slice.ExplicitBzero(privBytes)
+
+	pubKeyStr, vaultBytes, err := parsePrivateKeyForVault(privBytes, passphrase, cleanName)
+	if err != nil {
+		return nil, err
+	}
+	defer slice.ExplicitBzero(vaultBytes)
+
+	secretName := "ssh/" + cleanName
+	forever := time.Now().Add(365 * 24 * time.Hour * 10)
+	if err := ls.SetWithBiometrics(secretName, vaultBytes, forever, ls.Options.RequireBiometrics); err != nil {
+		return nil, fmt.Errorf("failed to store private key in Locksmith vault: %w", err)
+	}
+
+	rec := SSHKeyRecord{
+		Name:      cleanName,
+		PublicKey: pubKeyStr,
+	}
+	if err := upsertSSHKeyRecord(rec); err != nil {
+		return nil, err
+	}
+
+	if shred {
+		if err := shredRegularFile(cleanPath); err != nil {
+			return &rec, fmt.Errorf("key imported into Locksmith, but shredding %q failed: %w", cleanPath, err)
+		}
+	}
+
+	return &rec, nil
+}
+
+// shredRegularFile overwrites a regular file in-place with zeros, syncs to storage, and unlinks it.
+func shredRegularFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: refusing to shred non-regular file %q", ErrSymlinkSocketRefused, path)
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+
+	size := fi.Size()
+	if size > 0 {
+		zeros := make([]byte, 4096)
+		remaining := size
+		for remaining > 0 {
+			chunk := int64(len(zeros))
+			if remaining < chunk {
+				chunk = remaining
+			}
+			if _, wErr := f.Write(zeros[:chunk]); wErr != nil {
+				_ = f.Close()
+				return wErr
+			}
+			remaining -= chunk
+		}
+		_ = f.Sync()
+	}
+	if cErr := f.Close(); cErr != nil {
+		return cErr
+	}
+	return os.Remove(path)
+}
+
 func (a *LocksmithAgent) List() ([]*agent.Key, error) {
 	records, err := LoadSSHKeyRecords()
 	if err != nil {
@@ -98,34 +297,39 @@ func (a *LocksmithAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, e
 		return nil, err
 	}
 
-	var matchedName string
+	var matched *SSHKeyRecord
 	keyMarshal := key.Marshal()
-	for _, record := range records {
-		pubKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(record.PublicKey))
+	for i := range records {
+		pubKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(records[i].PublicKey))
 		if err != nil {
 			continue
 		}
 		if bytes.Equal(pubKey.Marshal(), keyMarshal) {
-			matchedName = record.Name
+			matched = &records[i]
 			break
 		}
 	}
 
-	if matchedName == "" {
+	if matched == nil {
 		return nil, fmt.Errorf("key not found in locksmith agent")
 	}
 
-	// Fetch private key from Locksmith (triggers biometrics)
-	secretName := "ssh/" + matchedName
+	// Hardware Secure Enclave path: private key material never enters Go heap RAM.
+	if matched.Enclave {
+		tag := matched.KeyTag
+		if tag == "" {
+			tag = EnclaveKeyTag(matched.Name)
+		}
+		return signWithEnclave(a.enclave, tag, data)
+	}
+
+	// Fetch private key from Locksmith (triggers amortized biometrics)
+	secretName := "ssh/" + matched.Name
 	privBytes, err := a.ls.Get(secretName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve key from keychain: %w", err)
 	}
-	defer func() {
-		for i := range privBytes {
-			privBytes[i] = 0
-		}
-	}()
+	defer slice.ExplicitBzero(privBytes)
 
 	privKey, err := ssh.ParseRawPrivateKey(privBytes)
 	if err != nil {
@@ -147,13 +351,19 @@ func (a *LocksmithAgent) Serve(listener net.Listener) error {
 			return err
 		}
 		go func(c net.Conn) {
+			defer c.Close()
+			if a.cfg.RequirePeerAuth {
+				if _, authErr := a.VerifyPeer(c); authErr != nil {
+					return
+				}
+			}
 			_ = agent.ServeAgent(a, c)
 		}(conn)
 	}
 }
 
 func (a *LocksmithAgent) Add(key agent.AddedKey) error {
-	return errors.New("adding keys via ssh-add is disabled for security; use 'locksmith agent add'")
+	return errors.New("adding keys via ssh-add is disabled for security; use 'locksmith agent add' or 'locksmith agent migrate'")
 }
 
 func (a *LocksmithAgent) Remove(key ssh.PublicKey) error {

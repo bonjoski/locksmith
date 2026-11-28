@@ -40,6 +40,7 @@ var defaultIntegrationHardeningProfiles = map[string]integrationHardeningProfile
 			"Library/Application Support/Claude/claude_desktop_config.json",
 			".cursor/mcp.json",
 			".config/cursor/mcp.json",
+			".gemini/antigravity/mcp_config.json",
 			"Library/Application Support/Cursor/User/settings.json",
 			"Library/Application Support/Code/User/settings.json",
 			".continue/config.json",
@@ -135,6 +136,58 @@ var defaultIntegrationHardeningProfiles = map[string]integrationHardeningProfile
 			"personal_access_token": {},
 			"job_token":             {},
 			"oauth2_refresh_token":  {},
+		},
+	},
+	"aws": {
+		Name:        "aws",
+		ConfigFiles: []string{".aws/credentials"},
+		SensitiveKeys: map[string]struct{}{
+			"aws_secret_access_key": {},
+			"aws_session_token":     {},
+		},
+	},
+	"docker": {
+		Name:        "docker",
+		ConfigFiles: []string{".docker/config.json"},
+		SensitiveKeys: map[string]struct{}{
+			"auth": {},
+		},
+	},
+	"npm": {
+		Name:        "npm",
+		ConfigFiles: []string{".npmrc"},
+		SensitiveKeys: map[string]struct{}{
+			"_authtoken": {},
+			"_auth":      {},
+			"_password":  {},
+		},
+	},
+	"pypi": {
+		Name:        "pypi",
+		ConfigFiles: []string{".pypirc"},
+		SensitiveKeys: map[string]struct{}{
+			"password": {},
+		},
+	},
+	"cargo": {
+		Name:        "cargo",
+		ConfigFiles: []string{".cargo/credentials", ".cargo/credentials.toml"},
+		SensitiveKeys: map[string]struct{}{
+			"token": {},
+		},
+	},
+	"gem": {
+		Name:        "gem",
+		ConfigFiles: []string{".gem/credentials"},
+		SensitiveKeys: map[string]struct{}{
+			"rubygems_api_key": {},
+		},
+	},
+	"terraform": {
+		Name:        "terraform",
+		ConfigFiles: []string{".terraform.d/credentials.tfrc.json"},
+		SensitiveKeys: map[string]struct{}{
+			"token": {},
 		},
 	},
 }
@@ -406,6 +459,7 @@ func integrationProfileConfigFiles(profileName string, goos string) []string {
 			".envrc",
 			".claude.json",
 			".cursor/mcp.json",
+			".gemini/antigravity/mcp_config.json",
 			".continue/config.json",
 			".continue/config.yaml",
 			".aider.conf.yml",
@@ -514,6 +568,11 @@ func integrationProfileConfigFiles(profileName string, goos string) []string {
 				".config/glab-cli/config.yml",
 				".config/glab-cli/hosts.yml",
 			)
+		}
+
+	default:
+		if prof, ok := defaultIntegrationHardeningProfiles[name]; ok {
+			out = append(out, prof.ConfigFiles...)
 		}
 	}
 

@@ -1,17 +1,29 @@
 package cmd
 
 import (
+	"bufio"
 	"crypto"
 	"errors"
 	"fmt"
-	"net"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/agent"
+	"github.com/bonjoski/locksmith/v2/pkg/slice"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
+)
+
+var (
+	agentSocketPath      string
+	agentAllowedCallers  []string
+	agentNoPeerAuth      bool
+	agentMigrateShred    bool
+	agentPassphraseStdin bool
+	agentKeygenEnclave   bool
 )
 
 var agentCmd = &cobra.Command{
@@ -21,41 +33,40 @@ var agentCmd = &cobra.Command{
 
 var agentStartCmd = &cobra.Command{
 	Use:   "start",
-	Short: "Start the locksmith SSH agent",
+	Short: "Start the hardened locksmith SSH agent with peer-caller attestation",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		home, err := os.UserHomeDir()
+		cfg, err := agent.DefaultAgentConfig()
 		if err != nil {
 			return err
 		}
-		socketPath := filepath.Join(home, ".locksmith", "ssh-agent.sock")
-
-		// Ensure socket directory exists
-		if err := os.MkdirAll(filepath.Dir(socketPath), 0700); err != nil {
-			return err
+		if strings.TrimSpace(agentSocketPath) != "" {
+			cfg.SocketPath = filepath.Clean(agentSocketPath)
 		}
-
-		// Delete existing socket if it exists
-		if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove existing socket %s: %w", socketPath, err)
+		if len(agentAllowedCallers) > 0 {
+			cfg.AllowedCallers = append(cfg.AllowedCallers, agentAllowedCallers...)
 		}
+		cfg.RequirePeerAuth = !agentNoPeerAuth
 
-		listener, err := net.Listen("unix", socketPath)
+		listener, err := agent.ListenSecureUnixSocket(cfg.SocketPath)
 		if err != nil {
-			return fmt.Errorf("failed to listen on socket %s: %w", socketPath, err)
+			return err
 		}
 		defer func() {
-			if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, netErrClosed) {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: error closing agent listener: %v\n", closeErr)
 			}
+			_ = os.Remove(cfg.SocketPath)
 		}()
 
-		fmt.Printf("Locksmith SSH Agent listening on UNIX socket: %s\n", socketPath)
-		fmt.Printf("To use this agent, run:\n  export SSH_AUTH_SOCK=%s\n", socketPath)
+		fmt.Fprintf(cmd.OutOrStdout(), "Locksmith SSH Agent listening on UNIX socket (0600, peer_auth=%v): %s\n", cfg.RequirePeerAuth, cfg.SocketPath)
+		fmt.Fprintf(cmd.OutOrStdout(), "To use this agent, run:\n  export SSH_AUTH_SOCK=%s\n", cfg.SocketPath)
 
-		sshAgent := agent.NewLocksmithAgent(ls)
+		sshAgent := agent.NewLocksmithAgentWithConfig(ls, cfg)
 		return sshAgent.Serve(listener)
 	},
 }
+
+var netErrClosed = errors.New("use of closed network connection")
 
 var agentAddCmd = &cobra.Command{
 	Use:   "add <keyname> <path-to-private-key>",
@@ -69,16 +80,12 @@ var agentAddCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to read private key file: %w", err)
 		}
-		defer func() {
-			for i := range privBytes {
-				privBytes[i] = 0
-			}
-		}()
+		defer slice.ExplicitBzero(privBytes)
 
 		// Parse and validate the private key
 		privKey, err := ssh.ParseRawPrivateKey(privBytes)
 		if err != nil {
-			return fmt.Errorf("failed to parse private key: %w", err)
+			return fmt.Errorf("failed to parse private key (for passphrased keys use 'locksmith agent migrate'): %w", err)
 		}
 
 		signer, ok := privKey.(crypto.Signer)
@@ -106,7 +113,6 @@ var agentAddCmd = &cobra.Command{
 			return fmt.Errorf("failed to load public key records: %w", err)
 		}
 
-		// Check if record already exists, update it if so
 		exists := false
 		for i, record := range records {
 			if record.Name == keyName {
@@ -126,7 +132,59 @@ var agentAddCmd = &cobra.Command{
 			return fmt.Errorf("failed to save public key records: %w", err)
 		}
 
-		fmt.Printf("Successfully added key '%s' to Locksmith agent.\n", keyName)
+		fmt.Fprintf(cmd.OutOrStdout(), "Successfully added key '%s' to Locksmith agent.\n", keyName)
+		return nil
+	},
+}
+
+var agentMigrateCmd = &cobra.Command{
+	Use:   "migrate <keyname> <path-to-private-key>",
+	Short: "Import an OpenSSH private key (including passphrased keys) into Locksmith and optionally shred the disk copy",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		keyName := args[0]
+		privPath := args[1]
+
+		var passphrase []byte
+		if agentPassphraseStdin {
+			reader := bufio.NewReader(cmd.InOrStdin())
+			line, err := reader.ReadBytes('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return fmt.Errorf("failed to read passphrase from stdin: %w", err)
+			}
+			passphrase = []byte(strings.TrimRight(string(line), "\r\n"))
+			slice.ExplicitBzero(line)
+			defer slice.ExplicitBzero(passphrase)
+		}
+
+		rec, err := agent.MigrateKey(ls, privPath, keyName, passphrase, agentMigrateShred)
+		if err != nil {
+			return err
+		}
+
+		if agentMigrateShred {
+			fmt.Fprintf(cmd.OutOrStdout(), "Migrated SSH key '%s' into Locksmith vault and shredded plaintext private key %s (public key preserved).\n", rec.Name, privPath)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "Migrated SSH key '%s' into Locksmith vault (re-run with --shred to wipe %s).\n", rec.Name, privPath)
+		}
+		return nil
+	},
+}
+
+var agentKeygenCmd = &cobra.Command{
+	Use:   "keygen <keyname>",
+	Short: "Generate a hardware non-exportable Apple Secure Enclave P-256 SSH key",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		keyName := args[0]
+		if !agentKeygenEnclave {
+			return errors.New("only --enclave hardware key generation is supported by 'locksmith agent keygen'")
+		}
+		rec, err := agent.GenerateEnclaveKey(keyName, globalBiometricReqs, nil)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Generated non-exportable Secure Enclave P-256 SSH key '%s'.\n%s", rec.Name, rec.PublicKey)
 		return nil
 	},
 }
@@ -135,4 +193,15 @@ func init() {
 	rootCmd.AddCommand(agentCmd)
 	agentCmd.AddCommand(agentStartCmd)
 	agentCmd.AddCommand(agentAddCmd)
+	agentCmd.AddCommand(agentMigrateCmd)
+	agentCmd.AddCommand(agentKeygenCmd)
+
+	agentStartCmd.Flags().StringVar(&agentSocketPath, "socket", "", "Override Unix socket path (default ~/.locksmith/ssh-agent.sock)")
+	agentStartCmd.Flags().StringArrayVar(&agentAllowedCallers, "allow-caller", nil, "Additional absolute executable paths allowed to dial the SSH agent")
+	agentStartCmd.Flags().BoolVar(&agentNoPeerAuth, "no-peer-auth", false, "Disable kernel peer caller allowlist verification (not recommended)")
+
+	agentMigrateCmd.Flags().BoolVar(&agentMigrateShred, "shred", false, "Overwrite plaintext private key file with zeros and unlink it after successful vault import")
+	agentMigrateCmd.Flags().BoolVar(&agentPassphraseStdin, "passphrase-stdin", false, "Read private key decryption passphrase from stdin")
+
+	agentKeygenCmd.Flags().BoolVar(&agentKeygenEnclave, "enclave", true, "Generate key inside hardware Secure Enclave (non-exportable P-256)")
 }

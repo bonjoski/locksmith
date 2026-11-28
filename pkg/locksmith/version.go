@@ -1,4 +1,4 @@
 package locksmith
 
-const Version = "3.4.2"
+const Version = "3.4.3"
 
