@@ -35,15 +35,15 @@ build-enclave-darwin: ## Compile CryptoKit Secure Enclave static bridge for curr
 		mkdir -p pkg/native/build; \
 		ARCH=$$(uname -m); \
 		if [ "$$ARCH" = "arm64" ]; then \
-			swiftc -c -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64_raw.o && \
-			ld -r -arch arm64 pkg/native/build/enclave_arm64_raw.o -o pkg/native/build/enclave_arm64.o && \
-			rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64_raw.o && \
+			swiftc -S -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64.s && \
+			clang -c -target arm64-apple-macos13.0 pkg/native/build/enclave_arm64.s -o pkg/native/build/enclave_arm64.o && \
+			rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.s && \
 			ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o && \
 			rm -f pkg/native/build/enclave_arm64.o; \
 		else \
-			swiftc -c -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64_raw.o && \
-			ld -r -arch x86_64 pkg/native/build/enclave_amd64_raw.o -o pkg/native/build/enclave_amd64.o && \
-			rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64_raw.o && \
+			swiftc -S -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64.s && \
+			clang -c -target x86_64-apple-macos13.0 pkg/native/build/enclave_amd64.s -o pkg/native/build/enclave_amd64.o && \
+			rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.s && \
 			ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o && \
 			rm -f pkg/native/build/enclave_amd64.o; \
 		fi; \
@@ -51,14 +51,14 @@ build-enclave-darwin: ## Compile CryptoKit Secure Enclave static bridge for curr
 
 build-enclave-darwin-all: ## Compile CryptoKit Secure Enclave static bridge for arm64 and amd64
 	@mkdir -p pkg/native/build
-	@swiftc -c -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64_raw.o
-	@ld -r -arch arm64 pkg/native/build/enclave_arm64_raw.o -o pkg/native/build/enclave_arm64.o
-	@rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64_raw.o
+	@swiftc -S -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64.s
+	@clang -c -target arm64-apple-macos13.0 pkg/native/build/enclave_arm64.s -o pkg/native/build/enclave_arm64.o
+	@rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.s
 	@ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o
 	@rm -f pkg/native/build/enclave_arm64.o
-	@swiftc -c -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64_raw.o
-	@ld -r -arch x86_64 pkg/native/build/enclave_amd64_raw.o -o pkg/native/build/enclave_amd64.o
-	@rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64_raw.o
+	@swiftc -S -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64.s
+	@clang -c -target x86_64-apple-macos13.0 pkg/native/build/enclave_amd64.s -o pkg/native/build/enclave_amd64.o
+	@rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.s
 	@ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o
 	@rm -f pkg/native/build/enclave_amd64.o
 
