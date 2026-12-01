@@ -37,13 +37,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
+      - name: Clean previous builds and prebuild Swift Secure Enclave bridge
+        run: |
+          make clean
+          make build-enclave-darwin
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
           languages: c-cpp, go  # Analyze both C/C++ (CGO) and Go code
-
-      - name: Clean previous builds
-        run: make clean
 
       - name: Build with CodeQL tracing
         run: make build

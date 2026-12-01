@@ -30,22 +30,26 @@ RECOMMENDED_GO_VERSION=1.26
 # Default target
 all: build sign
 
-build-enclave-darwin: ## Compile CryptoKit Secure Enclave static bridge for current macOS architecture
+build-enclave-darwin: ## Compile CryptoKit Secure Enclave static bridge for current Go macOS target architecture
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		mkdir -p pkg/native/build; \
-		ARCH=$$(uname -m); \
-		if [ "$$ARCH" = "arm64" ]; then \
-			swiftc -S -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64.s && \
-			clang -c -target arm64-apple-macos13.0 pkg/native/build/enclave_arm64.s -o pkg/native/build/enclave_arm64.o && \
-			rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.s && \
-			ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o && \
-			rm -f pkg/native/build/enclave_arm64.o; \
+		GO_ARCH=$$(go env GOARCH); \
+		if [ "$$GO_ARCH" = "arm64" ]; then \
+			if [ ! -f pkg/native/build/liblocksmith_enclave_arm64.a ] || [ pkg/native/enclave_darwin.swift -nt pkg/native/build/liblocksmith_enclave_arm64.a ]; then \
+				swiftc -S -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64.s && \
+				clang -c -target arm64-apple-macos13.0 pkg/native/build/enclave_arm64.s -o pkg/native/build/enclave_arm64.o && \
+				rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.s && \
+				ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o && \
+				rm -f pkg/native/build/enclave_arm64.o; \
+			fi; \
 		else \
-			swiftc -S -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64.s && \
-			clang -c -target x86_64-apple-macos13.0 pkg/native/build/enclave_amd64.s -o pkg/native/build/enclave_amd64.o && \
-			rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.s && \
-			ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o && \
-			rm -f pkg/native/build/enclave_amd64.o; \
+			if [ ! -f pkg/native/build/liblocksmith_enclave_amd64.a ] || [ pkg/native/enclave_darwin.swift -nt pkg/native/build/liblocksmith_enclave_amd64.a ]; then \
+				swiftc -S -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64.s && \
+				clang -c -target x86_64-apple-macos13.0 pkg/native/build/enclave_amd64.s -o pkg/native/build/enclave_amd64.o && \
+				rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.s && \
+				ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o && \
+				rm -f pkg/native/build/enclave_amd64.o; \
+			fi; \
 		fi; \
 	fi
 
