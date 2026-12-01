@@ -21,6 +21,7 @@ type mockBatchStore struct {
 	requiresInteractive bool
 	beginCalls          int
 	stored              map[string]string
+	failExistsKey       string
 }
 
 func (m *mockBatchStore) RequiresInteractiveUnlock() bool {
@@ -42,6 +43,16 @@ func (m *mockBatchStore) StoreSecret(_ context.Context, key string, value []byte
 	}
 	m.stored[key] = string(value)
 	return nil
+}
+
+func (m *mockBatchStore) Exists(_ context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failExistsKey != "" && key == m.failExistsKey {
+		return false, nil
+	}
+	_, ok := m.stored[key]
+	return ok, nil
 }
 
 func TestLocksmithMigrate_RejectsSymlinkAndNeverLogsValues(t *testing.T) {

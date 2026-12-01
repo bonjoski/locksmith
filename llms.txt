@@ -1,33 +1,56 @@
-# Locksmith
+# Locksmith (v3.5.0)
 
-> Hardware biometric secrets vault, sovereign SPIFFE CA, and MCP server for AI agents backed by Touch ID, Windows Hello, and TPM2.
+> Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
 ## Core Capabilities
 - Native Hardware Biometrics: Bridges developer and agent workflows with Apple Secure Enclave (Touch ID / Apple Watch), Windows Hello, and Linux TPM2/Secret Service.
-- Sovereign SPIFFE CA & Workload API: Issues short-lived X.509 SVIDs (`spiffe://bonjoski/agent/...`) for mTLS mutual authentication between autonomous agents and proxies.
-- Model Context Protocol (MCP) Server: Provides structured `get_secret` and `list_secrets` tools for Claude, Antigravity, and Cursor with prompt-time biometric verification.
-- Ephemeral Execution Injection: CyberArk Summon provider (`summon-locksmith`) and `locksmith run` inject secrets into process environments without disk persistence.
-- In-Memory Secret Slicing: Fragments secrets into non-contiguous memory slices with automatic memory zeroization on lease expiration.
-- Multi-Agent Biometric Amortization: Caches biometric confirmation leases (300s window) with token burst limits across concurrent subagent loops.
+- Sovereign SPIFFE CA & Workload API: Issues short-lived dual-root X.509 SVIDs (ECDSA + ML-DSA-65, `spiffe://bonjoski/agent/...`) for mTLS mutual authentication between autonomous agents and proxies via `locksmith ca`.
+- Zero-Exposure UB-MCP-v1 Server: Exposes `locksmith_checkout_lease` (opaque single-use `lease_id` handles with zero raw secret bytes in LLM context), `locksmith_list_secrets` (key names only), and `locksmith_get_secret` (disabled by default for agents with `exit_code: 40`; opt-in via `--allow-raw-agent-secrets`).
+- Ephemeral Execution Injection: In-memory FD-3 slicing (`locksmith slice` / `locksmith run --slice`) leaves zero plaintext in process environment tables; `locksmith run`, `locksmith exec`, `locksmith env`, and `summon-locksmith` inject into process environments when required.
+- Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
+- UB-CLI-v2 Global Ergonomics: Persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` (deterministic exit `82` with live fix-forward hints) across all commands.
 
-## CLI Usage
-- `locksmith add <KEY>`: Encrypts and stores secret in the platform enclave.
-- `locksmith get <KEY>`: Prompts for biometric unlock and outputs secret value.
-- `locksmith list`: Lists stored secret keys (values redacted).
-- `locksmith run --secret <KEY> -- <command>`: Executes command with ephemeral secret injected.
-- `locksmith spiffe server`: Launches the SPIFFE Workload API server.
-- `locksmith spiffe mint --spiffe-id <ID>`: Mints an attested X.509 SVID certificate.
-- `locksmith mcp`: Launches stdio Model Context Protocol server.
-- `locksmith slice --key <KEY>`: Fragment secret into sliced in-memory buffers.
-- `locksmith doctor`: Probes hardware enclaves and codesigning entitlements.
+## CLI Reference (Grouped — v3.5.0)
 
-## Key Sockets & Files
-- Control Socket: `~/.locksmith/locksmith.sock`
-- SPIFFE Socket: `~/.locksmith/spiffe.sock`
-- Documentation: README.md & AGENTS.md
+### 1. Core Secrets
+- `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
+- `locksmith get <key> [--json] [-n]`: [Human-Interactive] Retrieve a secret value from the biometric vault.
+- `locksmith list [--details] [--json]` (alias `ls`): [Agent-Safe] List stored secret keys (values redacted).
+- `locksmith delete <key>` (alias `rm`): [Human-Interactive] Remove a secret from the biometric vault.
+- `locksmith migrate [env-file] [--dry-run] [--json] [--shred|--keep-source]`: [Human-Interactive] Symlink-safe `.env` import into keychain (`project/<repo>/<KEY>`), read-back verification, `.gitignore` hardening, and zero-overwrite shred.
 
+### 2. Execution & Injection
+- `locksmith slice [secret-key] [--] <cmd>`: [Agent-Safe] Execute a command with secrets injected via inherited FD-3 memory slice (zero env vars).
+- `locksmith run [--env-file <path>] [--slice [key]] [--] <cmd>`: [Human-Interactive] Execute a command with env-var secrets (or FD-3 with `--slice`).
+- `locksmith exec <integration> [--] [args...]`: [Human-Interactive] Run a configured integration (`gh`, `glab`, custom) with env-var secrets.
+- `locksmith env`: [Human-Interactive] Export configured `shell.env` secrets as shell environment variables (`eval "$(locksmith env)"`).
 
-## Paved-Road Integration (`2026-11-22`: `migrate .env`, Opaque Leases & DSSE)
-- One-command `.env` elimination: `locksmith migrate .env` (symlink-safe Touch ID batch import + `.gitignore` update + shred)
-- Zero-exposure MCP (`UB-MCP-v1`): `locksmith_checkout_lease` returns opaque `lease_id` only (zero raw bytes); `locksmith_get_secret` disabled by default for agents (`exit_code: 40`; opt-in `--allow-raw-agent-secrets`)
-- UDS actions: `sign_dsse`, `get_session_pubkey`, `mint_opaque_lease`, `redeem_opaque_lease`
+### 3. Workstation Plugins
+- `locksmith agent <start|add|migrate|keygen>`: [Agent-Safe] Peer-attested `0600` SSH/GPG agent, Secure Enclave P-256 keygen, and verified key migration (`--shred` / `--keep-source`).
+- `locksmith aws-creds <profile>`: [Agent-Safe] Emit AWS CLI `credential_process` JSON backed by Locksmith.
+- `locksmith credential <get|store|erase>`: [Agent-Safe] Git credential helper (`git-credential-locksmith`).
+- `locksmith docker-cred <get|store|erase|list>`: [Agent-Safe] Docker credential helper (`docker-credential-locksmith`) eliminating plaintext `~/.docker/config.json` auths.
+- `locksmith git-sign`: [Agent-Safe] Hardware-enclosed Git signing helper (drop-in `git gpg.program`).
+- `locksmith kube-token <cluster>`: [Agent-Safe] Emit Kubernetes `ExecCredential` JSON from Locksmith.
+
+### 4. Identity, CA & Leases
+- `locksmith ca <init|issue|trust|status|container-export|derive-bridge-token|serve-spiffe>`: [Human-Interactive] Sovereign Dual-Root CA (ECDSA + ML-DSA-65) and SPIFFE Workload API server.
+- `locksmith daemon [start|status|health|stop|gc] [--json]`: [Agent-Safe] Run or manage the resident Ephemeral Lease Manager daemon (read-only status/health probes, authenticated stop, and `Lstat`/`ModeSocket`/`0600`/`flock`-guarded stale socket GC).
+- `locksmith rotate [key|--all]`: [Human-Interactive] Rotate secrets using configured in-process Go rotators.
+- `locksmith sign-assertion`: [Agent-Safe] Synthesize hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertions.
+- `locksmith step-up [--status|--revoke|--challenge <desc>|--verify <tok>] [--json]`: [Human-Interactive] Trigger native biometric challenge or non-interactively inspect/revoke active lease TTL (`--status` / `--revoke`, zero Touch ID prompts).
+- `locksmith token get <key>`: [Human-Interactive] Token management alias for `get`.
+
+### 5. Agent MCP, UI & Diagnostics
+- `locksmith mcp [--allow-raw-agent-secrets]`: [Agent-Safe] Launch stdio `UB-MCP-v1` server (`locksmith_checkout_lease`, `locksmith_list_secrets`, `locksmith_get_secret`).
+- `locksmith cockpit [-d]`: [Human-Interactive] Launch the Locksmith Cockpit desktop application.
+- `locksmith doctor [--json] [--home <dir>]`: [Agent-Safe] Itemized read-only audit of workstation credential hygiene (SSH, cloud, package, MCP, shell history) plus hardware enclave, macOS `keychain-access-groups` entitlements, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, zero Touch ID prompts).
+- `locksmith integrations <aliases|doctor|migrate|scrub>`: [Human-Interactive] Scan, migrate, and scrub plaintext tokens in CLI integration configs.
+- `locksmith version [--json]`: [Agent-Safe] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).
+
+## Key Sockets, Wire Actions & Docs
+- Control Socket: `~/.locksmith/locksmithd.sock` (compat symlink `~/.locksmith/locksmith.sock`, mode `0600`)
+- SPIFFE Socket: `~/.locksmith/spiffe.sock` (mode `0600`)
+- UDS IPC Actions: `ping`, `status`, `revoke_all`, `shutdown`, `request_lease`, `revoke_lease`, `create_session`, `revoke_session`, `list_leases`, `sign_dsse`, `get_session_pubkey`, `mint_opaque_lease`, `redeem_opaque_lease`
+- Installation (macOS): `brew tap bonjoski/tap && brew install bonjoski/tap/locksmith` (legacy mirror: `bonjoski/locksmith`)
+- Documentation: `README.md`, `AGENTS.md`, `docs/use-cases/README.md`

@@ -27,8 +27,9 @@ const (
 )
 
 var dockerCredCmd = &cobra.Command{
-	Use:   "docker-cred <get|store|erase|list>",
-	Short: "Docker credential helper (docker-credential-locksmith) eliminating plaintext ~/.docker/config.json auths",
+	Use:     "docker-cred <get|store|erase|list>",
+	GroupID: GroupPlugins,
+	Short:   "[Agent-Safe] Docker credential helper eliminating plaintext ~/.docker/config.json auths",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if ls == nil {

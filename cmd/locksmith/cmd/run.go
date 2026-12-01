@@ -11,8 +11,9 @@ var sliceKey string
 var exitFunc = os.Exit
 
 var runCmd = &cobra.Command{
-	Use:   "run [--env-file <path>] [--slice [secret-key]] [--] <command> [args...]",
-	Short: "Execute a command with secrets injected into its environment or memory slice",
+	Use:     "run [--env-file <path>] [--slice [secret-key]] [--] <command> [args...]",
+	GroupID: GroupExecution,
+	Short:   "[Human-Interactive] Execute a command with env-var secrets (or FD-3 with --slice)",
 	Long: `Execute a command with secrets injected into its environment or inherited memory slice.
 Secrets can be specified in the environment or an env file.
 

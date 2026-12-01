@@ -15,8 +15,9 @@ var (
 )
 
 var cockpitCmd = &cobra.Command{
-	Use:   "cockpit",
-	Short: "Launch the Locksmith Cockpit desktop application",
+	Use:     "cockpit",
+	GroupID: GroupDiagnostics,
+	Short:   "[Human-Interactive] Launch the Locksmith Cockpit desktop application",
 	Long: `Launches the Locksmith Cockpit biometric credential control plane.
 Looks for locksmith-cockpit on PATH, standard application directories,
 or adjacent to the locksmith binary.`,

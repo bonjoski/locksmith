@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 	"github.com/bonjoski/locksmith/v2/pkg/stepup"
 	"github.com/spf13/cobra"
 )
@@ -21,6 +22,9 @@ var (
 	stepUpRaw       bool
 	stepUpVerify    string
 	stepUpPubKey    string
+	stepUpStatus    bool
+	stepUpRevoke    bool
+	stepUpSocket    string
 
 	// Mockable for tests
 	stepUpAuthenticator stepup.BiometricAuthenticator
@@ -29,11 +33,72 @@ var (
 var stepUpCmd = &cobra.Command{
 	Use:     "step-up",
 	Aliases: []string{"stepup"},
-	Short:   "Trigger a native biometric challenge and issue a signed verification attestation token",
+	GroupID: GroupIdentity,
+	Short:   "[Human-Interactive] Trigger biometric challenge or inspect/revoke lease TTL (--status/--revoke)",
 	Long: `Triggers a platform native biometric challenge (Touch ID on macOS via LocalAuthentication,
 Windows Hello on Windows via UserConsentVerifier) for step-up authorization,
-and outputs a signed cryptographic attestation token on success.`,
+and outputs a signed cryptographic attestation token on success.
+
+Non-interactive read-only / lifecycle modes (zero Touch ID prompts, zero secret bytes):
+  locksmith step-up --status [--json]   Inspect active 300s lease remaining TTL and burst budget
+  locksmith step-up --revoke [--json]   Immediately revoke all active leases on the local daemon`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		defer func() {
+			stepUpStatus = false
+			stepUpRevoke = false
+			stepUpSocket = ""
+		}()
+
+		// Read-only lease TTL status mode (zero Touch ID, zero secret material)
+		if stepUpStatus {
+			status := locksmith.ProbeLeaseStatus(stepUpSocket)
+			if jsonOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				return enc.Encode(status)
+			}
+			if globalQuiet {
+				return nil
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Daemon Reachable: %v (%s)\n", status.DaemonReachable, status.SocketPath)
+			fmt.Fprintf(out, "Active Lease:     %v\n", status.ActiveLease)
+			fmt.Fprintf(out, "Remaining TTL:    %ds\n", status.RemainingSec)
+			fmt.Fprintf(out, "Burst Remaining:  %d\n", status.BurstRemaining)
+			return nil
+		}
+
+		// Revoke active daemon leases (zero Touch ID, zero secret material)
+		if stepUpRevoke {
+			revoked, reachable, err := locksmith.RevokeAllLeases(stepUpSocket)
+			if err != nil {
+				return err
+			}
+			status := locksmith.ProbeLeaseStatus(stepUpSocket)
+			if jsonOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"daemon_reachable":  reachable,
+					"socket_path":       status.SocketPath,
+					"revoked_count":     revoked,
+					"active_lease":      status.ActiveLease,
+					"remaining_seconds": status.RemainingSec,
+					"burst_remaining":   status.BurstRemaining,
+				})
+			}
+			if !globalQuiet {
+				if !reachable {
+					fmt.Fprintf(cmd.OutOrStdout(), "No reachable daemon at %s (0 leases revoked).\n", status.SocketPath)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "Revoked %d active lease(s)/session(s) on %s.\n", revoked, status.SocketPath)
+				}
+			}
+			return nil
+		}
+
 		// Verification mode
 		if stepUpVerify != "" {
 			var pubKey ed25519.PublicKey
@@ -71,7 +136,7 @@ and outputs a signed cryptographic attestation token on success.`,
 
 		// Step-up Challenge mode
 		if strings.TrimSpace(stepUpChallenge) == "" {
-			return errors.New("--challenge is required (e.g. --challenge=\"Approve raw disk write\")")
+			return errors.New("--challenge is required (e.g. --challenge=\"Approve raw disk write\"), or use --status / --revoke")
 		}
 
 		req := stepup.StepUpRequest{
@@ -113,6 +178,9 @@ func init() {
 	stepUpCmd.Flags().BoolVar(&stepUpRaw, "raw", false, "Output only the raw signed token string for scripting")
 	stepUpCmd.Flags().StringVar(&stepUpVerify, "verify", "", "Verify an existing attestation token")
 	stepUpCmd.Flags().StringVar(&stepUpPubKey, "pubkey", "", "Base64URL public key for verification (defaults to local attestation key)")
+	stepUpCmd.Flags().BoolVar(&stepUpStatus, "status", false, "Inspect active biometric lease TTL and daemon socket liveness (read-only, zero Touch ID)")
+	stepUpCmd.Flags().BoolVar(&stepUpRevoke, "revoke", false, "Revoke all active ephemeral leases and sessions on the local daemon")
+	stepUpCmd.Flags().StringVar(&stepUpSocket, "socket", "", "Override daemon Unix socket path for --status / --revoke")
 
 	rootCmd.AddCommand(stepUpCmd)
 }

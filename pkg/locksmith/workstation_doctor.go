@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,7 +18,54 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const WorkstationDoctorSchemaVersion = "locksmith.workstation_doctor.v1"
+const (
+	WorkstationDoctorSchemaVersion = "locksmith.workstation_doctor.v1"
+	DoctorSchemaVersion            = "locksmith.doctor.v2"
+)
+
+// CheckStatus represents the itemized outcome of a single doctor check.
+type CheckStatus string
+
+const (
+	StatusPass    CheckStatus = "PASS"
+	StatusWarn    CheckStatus = "WARN"
+	StatusFail    CheckStatus = "FAIL"
+	StatusSkipped CheckStatus = "SKIPPED" // e.g. headless/non-interactive or unsupported OS
+)
+
+// DoctorCheck represents one itemized workstation hygiene or readiness diagnostic.
+type DoctorCheck struct {
+	ID             string      `json:"id"`
+	Category       string      `json:"category"` // "hygiene" | "enclave" | "entitlements" | "sockets"
+	Status         CheckStatus `json:"status"`
+	Title          string      `json:"title"`
+	Details        string      `json:"details"`
+	Recommendation string      `json:"recommendation,omitempty"`
+}
+
+// DoctorReport is the itemized UB-CLI-v2 diagnostic payload returned by `locksmith doctor [--json]`.
+type DoctorReport struct {
+	SchemaVersion string                      `json:"schema_version"`
+	Timestamp     string                      `json:"timestamp"`
+	Platform      string                      `json:"platform"`
+	HomeDir       string                      `json:"home_dir"`
+	Healthy       bool                        `json:"healthy"`
+	Passed        int                         `json:"passed"`
+	Warnings      int                         `json:"warnings"`
+	Failures      int                         `json:"failures"`
+	Skipped       int                         `json:"skipped"`
+	ChecksRun     int                         `json:"checks_run"`
+	ChecksPassed  int                         `json:"checks_passed"`
+	Checks        []DoctorCheck               `json:"checks"`
+	Findings      []WorkstationHygieneFinding `json:"findings"`
+}
+
+// DoctorOptions configures RunDoctor execution.
+type DoctorOptions struct {
+	HomeDir        string
+	NonInteractive bool
+	ExecutablePath string
+}
 
 // WorkstationHygieneFinding records a zero-secret workstation credential hygiene issue.
 // Raw secret values are NEVER stored; only path, line/key, severity, short SHA-256 prefix,
@@ -92,6 +140,287 @@ func RunWorkstationDoctor(homeDir string) (*WorkstationDoctorReport, error) {
 
 	report.Passed = len(report.Findings) == 0
 	return report, nil
+}
+
+// RunDoctor performs a read-only, itemized audit covering the 5 workstation credential hygiene checks
+// plus local hardware enclave availability, macOS keychain-access-groups entitlements, and
+// daemon / SPIFFE Unix socket liveness. It NEVER displays raw secret values and NEVER triggers Touch ID.
+func RunDoctor(opts DoctorOptions) (*DoctorReport, error) {
+	realHome, _ := os.UserHomeDir()
+	homeDir := strings.TrimSpace(opts.HomeDir)
+	homeOverridden := false
+	if homeDir == "" {
+		if realHome == "" {
+			var err error
+			realHome, err = os.UserHomeDir()
+			if err != nil {
+				return nil, fmt.Errorf("doctor: failed to resolve home directory: %w", err)
+			}
+		}
+		homeDir = realHome
+	} else {
+		homeDir = filepath.Clean(homeDir)
+		if realHome == "" || filepath.Clean(realHome) != homeDir {
+			homeOverridden = true
+		}
+	}
+	homeDir = filepath.Clean(homeDir)
+
+	report := &DoctorReport{
+		SchemaVersion: DoctorSchemaVersion,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
+		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
+		HomeDir:       homeDir,
+		Checks:        make([]DoctorCheck, 0, 9),
+		Findings:      []WorkstationHygieneFinding{},
+	}
+
+	hygieneDefs := []struct {
+		id         string
+		title      string
+		cleanMsg   string
+		checkFn    func(string) []WorkstationHygieneFinding
+	}{
+		{
+			id:       "hygiene-ssh-keys",
+			title:    "SSH directory & private keys",
+			cleanMsg: "No permissive or unencrypted ~/.ssh/id_* private keys found",
+			checkFn:  checkSSHDirectoryAndKeys,
+		},
+		{
+			id:       "hygiene-cloud-dotfiles",
+			title:    "Cloud & container dotfiles",
+			cleanMsg: "No plaintext AWS, Docker, or Terraform credentials detected",
+			checkFn:  checkPlaintextCloudAndContainerDotfiles,
+		},
+		{
+			id:       "hygiene-package-dotfiles",
+			title:    "Package & database dotfiles",
+			cleanMsg: "No plaintext npm, PyPI, netrc, git-credentials, cargo/gem, or pgpass tokens detected",
+			checkFn:  checkPlaintextPackageAndDBDotfiles,
+		},
+		{
+			id:       "hygiene-mcp-configs",
+			title:    "MCP client configs",
+			cleanMsg: "No plaintext secrets found in local Claude, Cursor, or Antigravity MCP JSON configs",
+			checkFn:  checkPlaintextMCPConfigs,
+		},
+		{
+			id:       "hygiene-shell-history",
+			title:    "Shell history & RC files",
+			cleanMsg: "No plaintext API tokens or exports detected in shell histories or RC files",
+			checkFn:  checkShellHistoryAndRCExports,
+		},
+	}
+
+	for _, def := range hygieneDefs {
+		found := def.checkFn(homeDir)
+		if len(found) == 0 {
+			report.Checks = append(report.Checks, DoctorCheck{
+				ID:       def.id,
+				Category: "hygiene",
+				Status:   StatusPass,
+				Title:    def.title,
+				Details:  def.cleanMsg,
+			})
+		} else {
+			report.Findings = append(report.Findings, found...)
+			report.Checks = append(report.Checks, DoctorCheck{
+				ID:             def.id,
+				Category:       "hygiene",
+				Status:         StatusFail,
+				Title:          def.title,
+				Details:        fmt.Sprintf("%d finding(s): %s", len(found), found[0].Summary),
+				Recommendation: found[0].RemediationCmd,
+			})
+		}
+	}
+
+	// Local readiness checks (read-only, zero Touch ID prompts, honest SKIPPED when unprobed)
+	report.Checks = append(report.Checks,
+		checkEnclaveHardwareAvailability(opts.NonInteractive, homeOverridden),
+		checkMacOSKeychainEntitlements(opts.ExecutablePath, opts.NonInteractive, homeOverridden),
+		checkDaemonSocketLiveness(homeDir),
+		checkSpiffeSocketLiveness(homeDir),
+	)
+
+	for _, c := range report.Checks {
+		report.ChecksRun++
+		switch c.Status {
+		case StatusPass:
+			report.Passed++
+			report.ChecksPassed++
+		case StatusWarn:
+			report.Warnings++
+		case StatusFail:
+			report.Failures++
+		case StatusSkipped:
+			report.Skipped++
+		}
+	}
+	report.Healthy = report.Failures == 0
+	return report, nil
+}
+
+func checkEnclaveHardwareAvailability(nonInteractive, homeOverridden bool) DoctorCheck {
+	check := DoctorCheck{
+		ID:       "enclave-hardware-availability",
+		Category: "enclave",
+		Title:    "Hardware enclave availability",
+	}
+	if nonInteractive || homeOverridden {
+		check.Status = StatusSkipped
+		check.Details = "Enclave hardware probe skipped in headless/non-interactive or synthetic-HOME run (0 Touch ID prompts)"
+		check.Recommendation = "Run 'locksmith doctor' interactively on your local workstation to verify enclave readiness"
+		return check
+	}
+	status, details, rec := probeLocalEnclaveReadOnly()
+	check.Status = status
+	check.Details = details
+	check.Recommendation = rec
+	return check
+}
+
+func checkMacOSKeychainEntitlements(exePath string, nonInteractive, homeOverridden bool) DoctorCheck {
+	check := DoctorCheck{
+		ID:       "macos-keychain-entitlements",
+		Category: "entitlements",
+		Title:    "macOS keychain-access-groups entitlements",
+	}
+	if runtime.GOOS != "darwin" {
+		check.Status = StatusSkipped
+		check.Details = fmt.Sprintf("macOS keychain-access-groups entitlement check does not apply on %s", runtime.GOOS)
+		return check
+	}
+	if nonInteractive && homeOverridden {
+		check.Status = StatusSkipped
+		check.Details = "macOS entitlement attestation skipped in headless synthetic-HOME run"
+		check.Recommendation = "Run 'locksmith doctor' against the installed Homebrew binary to verify codesigned entitlements"
+		return check
+	}
+	sig := InspectExecutableSignature(exePath)
+	if !sig.Inspected {
+		check.Status = StatusSkipped
+		check.Details = sig.Detail
+		check.Recommendation = "Inspect codesigning with 'codesign -d --entitlements :- $(which locksmith)'"
+		return check
+	}
+	if sig.HasKeychainEntitlements {
+		check.Status = StatusPass
+		check.Details = sig.Detail
+		return check
+	}
+	check.Status = StatusWarn
+	check.Details = sig.Detail
+	check.Recommendation = "Install signed release via 'brew install bonjoski/locksmith/locksmith' or run 'make sign'"
+	return check
+}
+
+func checkDaemonSocketLiveness(homeDir string) DoctorCheck {
+	check := DoctorCheck{
+		ID:       "daemon-socket-liveness",
+		Category: "sockets",
+		Title:    "Resident daemon Unix socket liveness",
+	}
+	candidates := []string{
+		filepath.Join(homeDir, ".locksmith", "locksmithd.sock"),
+		filepath.Join(homeDir, ".locksmith", "locksmith.sock"),
+	}
+	sockPath := ""
+	for _, c := range candidates {
+		if _, err := os.Lstat(c); err == nil {
+			sockPath = c
+			break
+		}
+	}
+	if sockPath == "" {
+		check.Status = StatusSkipped
+		check.Details = "Daemon socket not present under ~/.locksmith/ (resident daemon not started)"
+		check.Recommendation = "Run 'locksmith daemon' to start the ephemeral lease daemon"
+		return check
+	}
+	return inspectUnixSocketCheck(check, sockPath, homeDir, "locksmith daemon gc")
+}
+
+func checkSpiffeSocketLiveness(homeDir string) DoctorCheck {
+	check := DoctorCheck{
+		ID:       "spiffe-socket-liveness",
+		Category: "sockets",
+		Title:    "SPIFFE Workload API socket liveness",
+	}
+	sockPath := filepath.Join(homeDir, ".locksmith", "spiffe.sock")
+	if _, err := os.Lstat(sockPath); err != nil {
+		check.Status = StatusSkipped
+		check.Details = "SPIFFE Workload API socket ~/.locksmith/spiffe.sock not present"
+		check.Recommendation = "Run 'locksmith ca serve-spiffe' to start the SPIFFE Workload API daemon"
+		return check
+	}
+	return inspectUnixSocketCheck(check, sockPath, homeDir, "locksmith ca serve-spiffe")
+}
+
+func inspectUnixSocketCheck(check DoctorCheck, sockPath, homeDir, staleHint string) DoctorCheck {
+	info, err := os.Lstat(sockPath)
+	if err != nil {
+		check.Status = StatusSkipped
+		check.Details = fmt.Sprintf("Socket %s is not present", sockPath)
+		return check
+	}
+
+	targetPath := sockPath
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolved, rErr := filepath.EvalSymlinks(sockPath)
+		if rErr != nil {
+			check.Status = StatusWarn
+			check.Details = fmt.Sprintf("Socket symlink %s is dangling or unreadable", sockPath)
+			check.Recommendation = staleHint
+			return check
+		}
+		lockDir := filepath.Clean(filepath.Join(homeDir, ".locksmith"))
+		if canonicalLockDir, cErr := filepath.EvalSymlinks(lockDir); cErr == nil && canonicalLockDir != "" {
+			lockDir = filepath.Clean(canonicalLockDir)
+		}
+		if !strings.HasPrefix(filepath.Clean(resolved), lockDir+string(filepath.Separator)) {
+			check.Status = StatusFail
+			check.Details = fmt.Sprintf("Refused socket symlink %s pointing outside ~/.locksmith/", sockPath)
+			check.Recommendation = fmt.Sprintf("Inspect and remove unexpected symlink %s", sockPath)
+			return check
+		}
+		targetPath = resolved
+		info, err = os.Lstat(targetPath)
+		if err != nil {
+			check.Status = StatusWarn
+			check.Details = fmt.Sprintf("Socket target %s is unreadable", targetPath)
+			check.Recommendation = staleHint
+			return check
+		}
+	}
+
+	if info.Mode()&os.ModeSocket == 0 {
+		check.Status = StatusWarn
+		check.Details = fmt.Sprintf("Path %s exists but is not a Unix domain socket", targetPath)
+		check.Recommendation = fmt.Sprintf("Inspect non-socket file at %s", targetPath)
+		return check
+	}
+
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		check.Status = StatusFail
+		check.Details = fmt.Sprintf("Socket %s has overly permissive mode %04o (expected 0600)", targetPath, info.Mode().Perm())
+		check.Recommendation = fmt.Sprintf("chmod 600 %s", targetPath)
+		return check
+	}
+
+	conn, dErr := net.DialTimeout("unix", targetPath, 50*time.Millisecond)
+	if dErr != nil {
+		check.Status = StatusWarn
+		check.Details = fmt.Sprintf("Socket %s exists (0600) but daemon is not accepting connections (stale socket)", targetPath)
+		check.Recommendation = fmt.Sprintf("Run '%s' to clean up or restart", staleHint)
+		return check
+	}
+	_ = conn.Close()
+
+	check.Status = StatusPass
+	check.Details = fmt.Sprintf("Socket %s is live and owner-only (%04o)", targetPath, info.Mode().Perm())
+	return check
 }
 
 func sha256Prefix8(s string) string {

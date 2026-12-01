@@ -15,8 +15,9 @@ var (
 )
 
 var getCmd = &cobra.Command{
-	Use:   "get <key>",
-	Short: "Retrieve a secret",
+	Use:     "get <key>",
+	GroupID: GroupCoreSecrets,
+	Short:   "[Human-Interactive] Retrieve a secret value from the biometric vault",
 	Args:  cobra.ExactArgs(1),
 	PreRun: func(cmd *cobra.Command, args []string) {
 		if ls != nil && ls.Options.AuditIdentity == "" {
@@ -72,6 +73,5 @@ func outputJSON(key string, secret *locksmith.Secret, config *locksmith.Config) 
 
 func init() {
 	rootCmd.AddCommand(getCmd)
-	getCmd.Flags().BoolVar(&jsonOutput, "json", false, "Output in JSON format")
 	getCmd.Flags().BoolVarP(&noNewline, "no-newline", "n", false, "Do not print a trailing newline")
 }

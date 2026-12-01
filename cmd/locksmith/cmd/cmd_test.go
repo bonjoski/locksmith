@@ -86,7 +86,22 @@ func setupTest() (*bytes.Buffer, *bytes.Buffer) {
 
 	// Reset global state
 	jsonOutput = false
+	globalQuiet = false
+	nonInteractive = false
+	showWhy = false
 	noNewline = false
+	for _, fname := range []string{"json", "quiet", "non-interactive", "why"} {
+		if f := rootCmd.PersistentFlags().Lookup(fname); f != nil {
+			f.Changed = false
+			_ = f.Value.Set("false")
+		}
+	}
+	for _, fname := range []string{"help", "version"} {
+		if f := rootCmd.Flags().Lookup(fname); f != nil {
+			f.Changed = false
+			_ = f.Value.Set("false")
+		}
+	}
 	listDetails = false
 	secretType = ""
 	ownerApplication = ""

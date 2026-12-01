@@ -385,8 +385,9 @@ func getDefaultCertsDir() string {
 }
 
 var caCmd = &cobra.Command{
-	Use:   "ca",
-	Short: "Hardware-bound sovereign Certificate Authority (CA) and local TLS management",
+	Use:     "ca",
+	GroupID: GroupIdentity,
+	Short:   "[Human-Interactive] Hardware-bound sovereign Certificate Authority (CA) and SPIFFE SVIDs",
 	Long: `Manage the local hardware-bound Certificate Authority (CA) for the Bonjoski security ecosystem.
 Allows creating a sovereign local Root CA anchored in your hardware enclave, issuing trusted
 HTTPS server certificates for local loopback daemons (Shield, Aegisbox), and mutual TLS (mTLS) client certificates.`,

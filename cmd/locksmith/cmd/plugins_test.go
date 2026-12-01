@@ -126,6 +126,7 @@ func TestKubeTokenPlugin_ExecCredentialSchema(t *testing.T) {
 }
 
 func TestDoctorWorkstationCLI_JSON(t *testing.T) {
+	_, _ = setupTest()
 	cleanHome := t.TempDir()
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
@@ -139,11 +140,12 @@ func TestDoctorWorkstationCLI_JSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v (raw=%s)", err, out.String())
 	}
-	if !report.Passed || report.ChecksRun < 5 {
+	if report.SchemaVersion != locksmith.WorkstationDoctorSchemaVersion || !report.Passed || report.ChecksRun != 5 || report.ChecksPassed != 5 {
 		t.Fatalf("unexpected clean doctor report: %+v", report)
 	}
 
-	// Dirty home returns structured JSON + non-nil FixForwardError
+	// Dirty home returns structured v1 JSON + non-nil FixForwardError
+	_, _ = setupTest()
 	dirtyHome := t.TempDir()
 	fakeNpm := "npm_" + strings.Repeat("0", 16)
 	_ = os.WriteFile(filepath.Join(dirtyHome, ".npmrc"), []byte("//registry.npmjs.org/:_authToken="+fakeNpm+"\n"), 0600)

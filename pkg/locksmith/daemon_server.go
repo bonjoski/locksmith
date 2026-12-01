@@ -201,6 +201,12 @@ func (s *DaemonServer) dispatchAction(conn net.Conn, action protocol.Action, pay
 	switch action {
 	case protocol.ActionPing:
 		s.handlePing(conn)
+	case protocol.ActionStatus:
+		s.handleStatus(conn)
+	case protocol.ActionRevokeAll:
+		s.handleRevokeAll(conn, peer)
+	case protocol.ActionShutdown:
+		s.handleShutdown(conn, peer)
 	case protocol.ActionRequestLease:
 		s.handleRequestLease(conn, payload, peer)
 	case protocol.ActionRevokeLease:
@@ -225,10 +231,65 @@ func (s *DaemonServer) dispatchAction(conn net.Conn, action protocol.Action, pay
 }
 
 func (s *DaemonServer) handlePing(conn net.Conn) {
-	_ = json.NewEncoder(conn).Encode(map[string]string{
+	_ = json.NewEncoder(conn).Encode(map[string]any{
 		"status":  "PONG",
 		"version": protocol.ProtocolVersion,
+		"pid":     os.Getpid(),
 	})
+}
+
+func (s *DaemonServer) handleStatus(conn net.Conn) {
+	activeLease, remainingSec, activeCount, burstRemaining := s.lm.LeaseSummary()
+	_ = json.NewEncoder(conn).Encode(LeaseStatus{
+		DaemonReachable: true,
+		SocketPath:      s.socketPath,
+		ActiveLease:     activeLease,
+		RemainingSec:    remainingSec,
+		BurstRemaining:  burstRemaining,
+		ActiveLeases:    activeCount,
+		PID:             os.Getpid(),
+	})
+}
+
+func (s *DaemonServer) authorizeControlPeer(peer *protocol.PeerCredentials) error {
+	if peer == nil || peer.PID <= 0 {
+		return errors.New("peer credentials required for daemon control action")
+	}
+	if s.lm != nil {
+		return CheckBinaryAccessForExecutable(peer.ExePath, peer.ExeHash, s.lm.opts.AllowBinaries, s.lm.opts.DenyBinaries)
+	}
+	return nil
+}
+
+func (s *DaemonServer) handleRevokeAll(conn net.Conn, peer *protocol.PeerCredentials) {
+	if err := s.authorizeControlPeer(peer); err != nil {
+		writeJSONError(conn, err.Error())
+		return
+	}
+	revoked := 0
+	if s.lm != nil {
+		revoked = s.lm.RevokeAll()
+	}
+	_ = json.NewEncoder(conn).Encode(map[string]any{
+		"status":        "OK",
+		"revoked_count": revoked,
+	})
+}
+
+func (s *DaemonServer) handleShutdown(conn net.Conn, peer *protocol.PeerCredentials) {
+	if err := s.authorizeControlPeer(peer); err != nil {
+		writeJSONError(conn, err.Error())
+		return
+	}
+	_ = json.NewEncoder(conn).Encode(map[string]any{
+		"status":   "OK",
+		"stopping": true,
+		"pid":      os.Getpid(),
+	})
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		_ = s.Close()
+	}()
 }
 
 func (s *DaemonServer) handleRequestLease(conn net.Conn, payload []byte, peer *protocol.PeerCredentials) {

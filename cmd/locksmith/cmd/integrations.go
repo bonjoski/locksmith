@@ -19,8 +19,9 @@ import (
 )
 
 var integrationsCmd = &cobra.Command{
-	Use:   "integrations",
-	Short: "Hardening tools for CLI integrations",
+	Use:     "integrations",
+	GroupID: GroupDiagnostics,
+	Short:   "[Human-Interactive] Hardening tools for CLI integrations",
 }
 
 const integrationMigrateSecretTTL = 30 * 24 * time.Hour

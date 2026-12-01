@@ -24,9 +24,10 @@ type AWSCredentialProcessResponse struct {
 var awsCredsTTLSeconds int
 
 var awsCredsCmd = &cobra.Command{
-	Use:   "aws-creds <profile>",
-	Short: "Emit AWS CLI credential_process JSON backed by Locksmith hardware custody",
-	Args:  cobra.ExactArgs(1),
+	Use:     "aws-creds <profile>",
+	GroupID: GroupPlugins,
+	Short:   "[Agent-Safe] Emit AWS CLI credential_process JSON backed by Locksmith",
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		profile := strings.TrimSpace(args[0])
 		if profile == "" || strings.ContainsAny(profile, "/\\\x00 \t\r\n") || strings.Contains(profile, "..") {
@@ -40,8 +41,8 @@ var awsCredsCmd = &cobra.Command{
 					Tool:           "locksmith",
 					Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
 					Summary:        fmt.Sprintf("AWS profile %q credentials unavailable in non-interactive mode: %v", profile, err),
-					RemediationCmd: fmt.Sprintf("locksmith get aws/%s/access_key_id  # warm amortized biometric session", profile),
-					WhyOneLiner:    "Headless subagents fail fast with exit 82 rather than triggering Touch ID storms.",
+					RemediationCmd: "locksmith step-up",
+					WhyOneLiner:    biometricNonInteractiveWhy,
 					ExitCode:       82,
 				}
 			}

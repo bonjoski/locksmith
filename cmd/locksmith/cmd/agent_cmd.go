@@ -18,17 +18,19 @@ import (
 )
 
 var (
-	agentSocketPath      string
-	agentAllowedCallers  []string
-	agentNoPeerAuth      bool
-	agentMigrateShred    bool
-	agentPassphraseStdin bool
-	agentKeygenEnclave   bool
+	agentSocketPath       string
+	agentAllowedCallers   []string
+	agentNoPeerAuth       bool
+	agentMigrateShred     bool
+	agentMigrateKeepSrc   bool
+	agentPassphraseStdin  bool
+	agentKeygenEnclave    bool
 )
 
 var agentCmd = &cobra.Command{
-	Use:   "agent",
-	Short: "Manage the locksmith SSH and GPG agent",
+	Use:     "agent",
+	GroupID: GroupPlugins,
+	Short:   "[Agent-Safe] Manage the locksmith SSH and GPG agent",
 }
 
 var agentStartCmd = &cobra.Command{
@@ -139,11 +141,35 @@ var agentAddCmd = &cobra.Command{
 
 var agentMigrateCmd = &cobra.Command{
 	Use:   "migrate <keyname> <path-to-private-key>",
-	Short: "Import an OpenSSH private key (including passphrased keys) into Locksmith and optionally shred the disk copy",
-	Args:  cobra.ExactArgs(2),
+	Short: "Import an OpenSSH private key into Locksmith and optionally shred the disk copy",
+	Long: `Import an existing OpenSSH private key (including passphrase-protected keys) into Locksmith vault custody.
+
+Shredding contract (harmonized with 'locksmith migrate'):
+  • Default: retains the source private key on disk (--keep-source=true, --shred=false) to prevent accidental SSH lockout.
+  • Pass --shred (or --keep-source=false) to zero-overwrite, sync, and unlink the plaintext private key AFTER read-back vault verification (preserving any .pub file).`,
+	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		defer func() {
+			agentMigrateShred = false
+			agentMigrateKeepSrc = true
+			agentPassphraseStdin = false
+		}()
+
 		keyName := args[0]
 		privPath := args[1]
+
+		shredChanged := cmd.Flags().Changed("shred")
+		keepChanged := cmd.Flags().Changed("keep-source")
+		if shredChanged && keepChanged && agentMigrateShred && agentMigrateKeepSrc {
+			return errors.New("conflicting flags: --shred and --keep-source cannot both be true")
+		}
+		effectiveShred := agentMigrateShred
+		if keepChanged && !agentMigrateKeepSrc {
+			effectiveShred = true
+		}
+		if keepChanged && agentMigrateKeepSrc {
+			effectiveShred = false
+		}
 
 		var passphrase []byte
 		if agentPassphraseStdin {
@@ -157,13 +183,13 @@ var agentMigrateCmd = &cobra.Command{
 			defer slice.ExplicitBzero(passphrase)
 		}
 
-		rec, err := agent.MigrateKey(ls, privPath, keyName, passphrase, agentMigrateShred)
+		rec, err := agent.MigrateKey(ls, privPath, keyName, passphrase, effectiveShred)
 		if err != nil {
 			return err
 		}
 
-		if agentMigrateShred {
-			fmt.Fprintf(cmd.OutOrStdout(), "Migrated SSH key '%s' into Locksmith vault and shredded plaintext private key %s (public key preserved).\n", rec.Name, privPath)
+		if effectiveShred {
+			fmt.Fprintf(cmd.OutOrStdout(), "Migrated SSH key '%s' into Locksmith vault (read-back verified) and shredded plaintext private key %s (public key preserved).\n", rec.Name, privPath)
 		} else {
 			fmt.Fprintf(cmd.OutOrStdout(), "Migrated SSH key '%s' into Locksmith vault (re-run with --shred to wipe %s).\n", rec.Name, privPath)
 		}
@@ -200,7 +226,8 @@ func init() {
 	agentStartCmd.Flags().StringArrayVar(&agentAllowedCallers, "allow-caller", nil, "Additional absolute executable paths allowed to dial the SSH agent")
 	agentStartCmd.Flags().BoolVar(&agentNoPeerAuth, "no-peer-auth", false, "Disable kernel peer caller allowlist verification (not recommended)")
 
-	agentMigrateCmd.Flags().BoolVar(&agentMigrateShred, "shred", false, "Overwrite plaintext private key file with zeros and unlink it after successful vault import")
+	agentMigrateCmd.Flags().BoolVar(&agentMigrateShred, "shred", false, "Zero-overwrite and unlink plaintext private key after read-back vault verification")
+	agentMigrateCmd.Flags().BoolVar(&agentMigrateKeepSrc, "keep-source", true, "Keep plaintext private key on disk instead of shredding (set --keep-source=false or --shred to wipe)")
 	agentMigrateCmd.Flags().BoolVar(&agentPassphraseStdin, "passphrase-stdin", false, "Read private key decryption passphrase from stdin")
 
 	agentKeygenCmd.Flags().BoolVar(&agentKeygenEnclave, "enclave", true, "Generate key inside hardware Secure Enclave (non-exportable P-256)")

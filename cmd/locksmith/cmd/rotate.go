@@ -9,8 +9,9 @@ import (
 var rotateAll bool
 
 var rotateCmd = &cobra.Command{
-	Use:   "rotate [key]",
-	Short: "Rotate secrets using configured Go rotators (user-triggered)",
+	Use:     "rotate [key]",
+	GroupID: GroupIdentity,
+	Short:   "[Human-Interactive] Rotate secrets using configured Go rotators",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 && !rotateAll {

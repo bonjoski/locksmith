@@ -27,9 +27,10 @@ type KubeExecCredentialStatus struct {
 var kubeTokenTTLSeconds int
 
 var kubeTokenCmd = &cobra.Command{
-	Use:   "kube-token <cluster>",
-	Short: "Emit Kubernetes client.authentication.k8s.io/v1 ExecCredential JSON from Locksmith",
-	Args:  cobra.ExactArgs(1),
+	Use:     "kube-token <cluster>",
+	GroupID: GroupPlugins,
+	Short:   "[Agent-Safe] Emit Kubernetes ExecCredential JSON from Locksmith",
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cluster := strings.TrimSpace(args[0])
 		if cluster == "" || strings.ContainsAny(cluster, "/\\\x00 \t\r\n") || strings.Contains(cluster, "..") {
@@ -54,8 +55,8 @@ var kubeTokenCmd = &cobra.Command{
 					Tool:           "locksmith",
 					Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
 					Summary:        fmt.Sprintf("Kubernetes token for cluster %q unavailable in non-interactive mode", cluster),
-					RemediationCmd: fmt.Sprintf("locksmith add kube/%s/token", cluster),
-					WhyOneLiner:    "Headless subagents fail fast with exit 82 rather than blocking on biometric prompts.",
+					RemediationCmd: "locksmith step-up",
+					WhyOneLiner:    biometricNonInteractiveWhy,
 					ExitCode:       82,
 				}
 			}

@@ -5,8 +5,9 @@ import (
 )
 
 var tokenCmd = &cobra.Command{
-	Use:   "token",
-	Short: "Token management commands",
+	Use:     "token",
+	GroupID: GroupIdentity,
+	Short:   "[Human-Interactive] Token management commands",
 }
 
 var tokenGetCmd = &cobra.Command{
@@ -23,7 +24,6 @@ func init() {
 	rootCmd.AddCommand(tokenCmd)
 	tokenCmd.AddCommand(tokenGetCmd)
 
-	// Add the same flags to token get as the main get command
-	tokenGetCmd.Flags().BoolVar(&jsonOutput, "json", false, "Output in JSON format")
+	// Inherit global --json; keep local -n/--no-newline alias for token get
 	tokenGetCmd.Flags().BoolVarP(&noNewline, "no-newline", "n", false, "Do not print a trailing newline")
 }

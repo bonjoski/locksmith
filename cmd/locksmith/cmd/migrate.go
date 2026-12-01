@@ -13,23 +13,27 @@ var (
 	migrateProject    string
 	migrateDir        string
 	migrateKeepSource bool
-	migrateJSON       bool
+	migrateShred      bool
+	migrateDryRun     bool
 	migrateExpiresIn  string
 )
 
 var migrateCmd = &cobra.Command{
-	Use:   "migrate [env-file]",
-	Short: "Import plaintext .env secrets into Locksmith keychain, harden .gitignore, and shred .env",
+	Use:     "migrate [env-file]",
+	GroupID: GroupCoreSecrets,
+	Short:   "[Human-Interactive] Import plaintext .env into keychain, harden .gitignore, and shred .env",
 	Long: `One-command migration from a workspace plaintext .env file into Touch ID / TPM keychain storage.
 
-Security invariants:
+Security & shredding contract (harmonized with 'locksmith agent migrate'):
+  • Preview first with --dry-run [--json] (zero keychain writes, zero disk edits, zero secret values printed).
   • Opens .env strictly via os.OpenRoot(workspaceRoot) + Lstat (rejects symlinks fail-closed).
   • Enforces a strict 1MB cap and rejects binary files.
   • Never logs secret values; zeroizes all in-memory buffers via slice.ExplicitBzero.
   • Single-session amortized batch write under namespace project/<repo>/<KEY>.
+  • Enforces read-back verification (store.Exists) before any source file shred.
   • Appends .env, .env.*, and !.env.example to .gitignore.
-  • Zero-overwrites, syncs, and removes .env (unless --keep-source is passed).`,
-	Example: "  locksmith migrate .env\n  locksmith migrate .env --project my-app --why\n  locksmith migrate .env --json --keep-source",
+  • Zero-overwrites, syncs, and unlinks .env when --shred=true (default); pass --keep-source or --shred=false to retain .env.`,
+	Example: "  locksmith migrate .env --dry-run\n  locksmith migrate .env --dry-run --json\n  locksmith migrate .env\n  locksmith migrate .env --project my-app --why\n  locksmith migrate .env --json --keep-source",
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer resetMigrateFlags(cmd)
@@ -51,7 +55,7 @@ Security invariants:
 					WhyOneLiner:    "Use a standard duration such as 24h, 30d, or 90d.",
 					ExitCode:       1,
 				}
-				if renderErr := ffe.Render(cmd.ErrOrStderr(), migrateJSON, showWhy); renderErr != nil {
+				if renderErr := ffe.Render(cmd.ErrOrStderr(), jsonOutput, showWhy); renderErr != nil {
 					return errors.Join(ffe, renderErr)
 				}
 				return ffe
@@ -59,28 +63,36 @@ Security invariants:
 			ttl = parsed
 		}
 
-		adapter := &migrate.LocksmithAdapter{
-			LS:                ls,
-			RequireBiometrics: globalBiometricReqs && !nonInteractive,
-		}
-		if nonInteractive && globalBiometricReqs {
-			adapter.RequireBiometrics = true
+		// Harmonized shredding contract: --keep-source always wins fail-safely over --shred.
+		keepSource := migrateKeepSource || !migrateShred
+
+		var store migrate.BatchStore
+		if !migrateDryRun {
+			adapter := &migrate.LocksmithAdapter{
+				LS:                ls,
+				RequireBiometrics: globalBiometricReqs && !nonInteractive,
+			}
+			if nonInteractive && globalBiometricReqs {
+				adapter.RequireBiometrics = true
+			}
+			store = adapter
 		}
 
 		res, err := migrate.MigrateEnv(cmd.Context(), migrate.Options{
 			WorkspaceRoot:     migrateDir,
 			EnvFile:           envPath,
 			ProjectName:       migrateProject,
-			KeepSource:        migrateKeepSource,
+			KeepSource:        keepSource,
+			DryRun:            migrateDryRun,
 			NonInteractive:    nonInteractive,
 			HasAmbientSession: migrate.HasAmbientSessionTicket(),
 			ExpiresIn:         ttl,
-			Store:             adapter,
+			Store:             store,
 		})
 		if err != nil {
 			var ffe *ux.FixForwardError
 			if errors.As(err, &ffe) {
-				if renderErr := ffe.Render(cmd.ErrOrStderr(), migrateJSON, showWhy); renderErr != nil {
+				if renderErr := ffe.Render(cmd.ErrOrStderr(), jsonOutput, showWhy); renderErr != nil {
 					return errors.Join(ffe, renderErr)
 				}
 				return ffe
@@ -88,7 +100,10 @@ Security invariants:
 			return err
 		}
 
-		return res.Render(cmd.OutOrStdout(), migrateJSON, showWhy)
+		if globalQuiet && !jsonOutput {
+			return nil
+		}
+		return res.Render(cmd.OutOrStdout(), jsonOutput, showWhy)
 	},
 }
 
@@ -96,13 +111,15 @@ func resetMigrateFlags(cmd *cobra.Command) {
 	migrateProject = ""
 	migrateDir = "."
 	migrateKeepSource = false
-	migrateJSON = false
+	migrateShred = true
+	migrateDryRun = false
 	migrateExpiresIn = ""
 	defaults := [][2]string{
 		{"project", ""},
 		{"dir", "."},
 		{"keep-source", "false"},
-		{"json", "false"},
+		{"shred", "true"},
+		{"dry-run", "false"},
 		{"expires-in", ""},
 	}
 	for _, d := range defaults {
@@ -119,7 +136,8 @@ func init() {
 	rootCmd.AddCommand(migrateCmd)
 	migrateCmd.Flags().StringVar(&migrateProject, "project", "", "Project namespace under project/<name>/<KEY> (defaults to workspace directory name)")
 	migrateCmd.Flags().StringVar(&migrateDir, "dir", ".", "Workspace root directory containing the .env file")
-	migrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", false, "Keep plaintext .env on disk instead of securely shredding it")
-	migrateCmd.Flags().BoolVar(&migrateJSON, "json", false, "Emit structured UB-CLI-v2 JSON output")
+	migrateCmd.Flags().BoolVar(&migrateDryRun, "dry-run", false, "Preview parsed key names, target paths, and .gitignore changes without writing or shredding (never prints values)")
+	migrateCmd.Flags().BoolVar(&migrateShred, "shred", true, "Zero-overwrite and unlink plaintext .env after read-back vault verification (set --shred=false or --keep-source to retain)")
+	migrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", false, "Keep plaintext .env on disk instead of securely shredding it (takes precedence over --shred)")
 	migrateCmd.Flags().StringVar(&migrateExpiresIn, "expires-in", "", "Expiration duration for imported secrets (e.g., 30d, 90d)")
 }

@@ -11,39 +11,89 @@ import (
 
 var (
 	doctorWorkstation bool
-	doctorJSON        bool
 	doctorHomeDir     string
 )
 
 var doctorCmd = &cobra.Command{
 	Use:           "doctor",
-	Short:         "Audit local workstation credential hygiene (SSH keys, dotfiles, MCP configs, shell histories)",
+	GroupID:       GroupDiagnostics,
+	Short:         "[Agent-Safe] Audit workstation credential hygiene, enclave, entitlements, and sockets",
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// Default to workstation hygiene audit when invoked directly or with --workstation
-		report, err := locksmith.RunWorkstationDoctor(doctorHomeDir)
+		defer func() {
+			doctorHomeDir = ""
+			doctorWorkstation = true
+		}()
+
+		// Backwards-compatible v1 JSON contract for downstream callers (e.g., stoneward assure)
+		// invoking `locksmith doctor --workstation --json`, which unmarshal `passed` as a bool.
+		if jsonOutput && cmd.Flags().Changed("workstation") && doctorWorkstation {
+			wsReport, err := locksmith.RunWorkstationDoctor(doctorHomeDir)
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if encErr := enc.Encode(wsReport); encErr != nil {
+				return encErr
+			}
+			if !wsReport.Passed {
+				summary := fmt.Sprintf("Workstation hygiene audit detected %d finding(s)", len(wsReport.Findings))
+				code := "LOCKSMITH_DOCTOR_FAILED"
+				remediation := "locksmith doctor --json"
+				if len(wsReport.Findings) > 0 {
+					first := wsReport.Findings[0]
+					code = first.RuleID
+					summary = fmt.Sprintf("Workstation hygiene audit detected %d finding(s): %s", len(wsReport.Findings), first.Summary)
+					remediation = first.RemediationCmd
+				}
+				return &ux.FixForwardError{
+					Tool:           "locksmith",
+					Code:           code,
+					Summary:        summary,
+					RemediationCmd: remediation,
+					WhyOneLiner:    "Plaintext SSH keys, cloud/package dotfiles, permissive sockets, or shell history secrets expose credentials to local processes and AI agents.",
+					ExitCode:       1,
+					Rendered:       true,
+				}
+			}
+			return nil
+		}
+
+		report, err := locksmith.RunDoctor(locksmith.DoctorOptions{
+			HomeDir:        doctorHomeDir,
+			NonInteractive: nonInteractive,
+		})
 		if err != nil {
 			return err
 		}
 
-		if doctorJSON {
+		if jsonOutput {
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetEscapeHTML(false)
 			enc.SetIndent("", "  ")
 			if encErr := enc.Encode(report); encErr != nil {
 				return encErr
 			}
-		} else {
+		} else if !globalQuiet || !report.Healthy {
 			out := cmd.OutOrStdout()
-			fmt.Fprintln(out, "Locksmith Workstation Credential Hygiene Report")
-			fmt.Fprintln(out, "===============================================")
+			fmt.Fprintf(out, "Locksmith Workstation & Enclave Doctor (%s)\n", report.Platform)
+			fmt.Fprintln(out, "=====================================================")
 			fmt.Fprintf(out, "Home Directory: %s\n", report.HomeDir)
-			fmt.Fprintf(out, "Checks Passed:  %d/%d\n", report.ChecksPassed, report.ChecksRun)
-			if len(report.Findings) == 0 {
-				fmt.Fprintln(out, "Status:         PASS (0 workstation credential hygiene findings)")
-			} else {
-				fmt.Fprintf(out, "Status:         FAIL (%d finding(s) detected; 0 raw secrets displayed)\n\n", len(report.Findings))
+			fmt.Fprintf(out, "Summary:        %d passed, %d warning(s), %d failed, %d skipped (%d checks)\n\n",
+				report.Passed, report.Warnings, report.Failures, report.Skipped, report.ChecksRun)
+
+			for _, chk := range report.Checks {
+				fmt.Fprintf(out, "  [%-7s] %-12s %-30s %s\n", chk.Status, chk.Category, chk.ID, chk.Details)
+				if chk.Recommendation != "" && chk.Status != locksmith.StatusPass {
+					fmt.Fprintf(out, "            Fix: %s\n", chk.Recommendation)
+				}
+			}
+
+			if len(report.Findings) > 0 {
+				fmt.Fprintf(out, "\nFindings (%d detected; 0 raw secrets displayed):\n", len(report.Findings))
 				for _, f := range report.Findings {
 					fmt.Fprintf(out, "  - [%s] %s (%s): %s\n", f.Severity, f.RuleID, f.FilePath, f.Summary)
 					if f.Location != "" {
@@ -57,15 +107,24 @@ var doctorCmd = &cobra.Command{
 			}
 		}
 
-		if !report.Passed {
-			first := report.Findings[0]
+		if !report.Healthy {
+			summary := fmt.Sprintf("Doctor audit detected %d failing check(s)", report.Failures)
+			code := "LOCKSMITH_DOCTOR_FAILED"
+			remediation := "locksmith doctor --json"
+			if len(report.Findings) > 0 {
+				first := report.Findings[0]
+				code = first.RuleID
+				summary = fmt.Sprintf("Workstation hygiene audit detected %d finding(s): %s", len(report.Findings), first.Summary)
+				remediation = first.RemediationCmd
+			}
 			return &ux.FixForwardError{
 				Tool:           "locksmith",
-				Code:           first.RuleID,
-				Summary:        fmt.Sprintf("Workstation hygiene audit detected %d finding(s): %s", len(report.Findings), first.Summary),
-				RemediationCmd: first.RemediationCmd,
-				WhyOneLiner:    "Plaintext SSH keys, cloud/package dotfiles, or shell history secrets expose credentials to local processes and AI agents.",
+				Code:           code,
+				Summary:        summary,
+				RemediationCmd: remediation,
+				WhyOneLiner:    "Plaintext SSH keys, cloud/package dotfiles, permissive sockets, or shell history secrets expose credentials to local processes and AI agents.",
 				ExitCode:       1,
+				Rendered:       jsonOutput, // Keep --json stdout/stderr clean when JSON report was already emitted
 			}
 		}
 		return nil
@@ -74,7 +133,6 @@ var doctorCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(doctorCmd)
-	doctorCmd.Flags().BoolVar(&doctorWorkstation, "workstation", true, "Run consolidated workstation credential hygiene checks")
-	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "Emit structured JSON report (zero raw secrets)")
+	doctorCmd.Flags().BoolVar(&doctorWorkstation, "workstation", true, "Run consolidated workstation credential hygiene and local readiness checks")
 	doctorCmd.Flags().StringVar(&doctorHomeDir, "home", "", "Override target home directory to audit")
 }

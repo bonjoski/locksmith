@@ -7,8 +7,9 @@ import (
 var sliceCmdEnvFile string
 
 var sliceCmd = &cobra.Command{
-	Use:   "slice [secret-key] [--] <command> [args...]",
-	Short: "Execute a command with secrets injected via an inherited memory slice (FD 3)",
+	Use:     "slice [secret-key] [--] <command> [args...]",
+	GroupID: GroupExecution,
+	Short:   "[Agent-Safe] Execute a command with secrets via FD-3 memory slice (zero env vars)",
 	Long: `Execute a command with secrets injected via an anonymous inherited file descriptor (FD 3)
 residing exclusively in memory, leaving zero plaintext footprint in process environment tables.`,
 	Args: cobra.MinimumNArgs(1),

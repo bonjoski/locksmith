@@ -64,9 +64,10 @@ locksmith/
 - **SPIFFE Workload API Socket:** `~/.locksmith/spiffe.sock` (standard SPIFFE Workload API endpoint).
 - **Fabrial Integration:** Fabrial connects to `locksmith.sock` via JSON-RPC to request short-lived secrets for Tier 2 commands (`{"method": "GetSecret", "params": {"key": "..."}}`) or trigger ecosystem revocations (`{"method": "RevokeAll"}`).
 - **Conjoiner Integration:** Conjoiner validates agent SPIFFE SVIDs issued by Locksmith during RFC 8693 token exchange.
-- **MCP Protocol:** Stdio JSON-RPC protocol exposing:
-  - `get_secret(key: string) -> string`: Biometrically-gated secret extraction.
-  - `list_secrets() -> string[]`: Returns secret names without leaking values.
+- **MCP Protocol (`UB-MCP-v1`):** Stdio JSON-RPC protocol exposing:
+  - `locksmith_checkout_lease(secret_name: string, ttl_seconds?: int) -> {lease_id, expires_at}`: Zero-exposure opaque ephemeral lease handle (zero raw secret bytes in LLM context).
+  - `locksmith_list_secrets() -> string[]`: Returns secret names without leaking values.
+  - `locksmith_get_secret(key: string) -> string`: Human-only raw secret retrieval (disabled by default for agents with `exit_code: 40`; opt-in via `--allow-raw-agent-secrets`).
 
 ---
 
@@ -108,16 +109,27 @@ go test -v ./pkg/slice ./pkg/spiffe ./pkg/ca ./pkg/stepup
 # Lint codebase
 golangci-lint run
 
-# Enclave and entitlement diagnostics
-./bin/locksmith doctor
+# Itemized workstation hygiene, enclave, entitlement & socket diagnostics (read-only, zero Touch ID)
+./bin/locksmith doctor --json
+
+# Build provenance & codesign status
+./bin/locksmith version --json
+
+# Dry-run preview of plaintext .env migration (zero writes, zero values printed)
+./bin/locksmith migrate .env --dry-run --json
+
+# Non-interactive lease TTL & daemon lifecycle probes
+./bin/locksmith step-up --status --json
+./bin/locksmith daemon status --json
+./bin/locksmith daemon gc --json
 
 # Start SPIFFE Workload API server
-./bin/locksmith spiffe server --duration 1h
+./bin/locksmith ca serve-spiffe
 
 # Issue test X.509 SVID
-./bin/locksmith spiffe mint --spiffe-id "spiffe://bonjoski/agent/test-worker/session-01"
+./bin/locksmith ca issue --spiffe-id "spiffe://bonjoski/agent/test-worker/session-01"
 
-# Launch MCP server (stdio)
+# Launch MCP server (stdio, UB-MCP-v1 zero-exposure default)
 ./bin/locksmith mcp
 ```
 

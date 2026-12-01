@@ -12,8 +12,9 @@ import (
 )
 
 var gitSignCmd = &cobra.Command{
-	Use:   "git-sign",
-	Short: "Hardware-enclosed Git signing helper (drop-in git gpg.program)",
+	Use:     "git-sign",
+	GroupID: GroupPlugins,
+	Short:   "[Agent-Safe] Hardware-enclosed Git signing helper (drop-in git gpg.program)",
 	Long: `Drop-in helper for Git commit signing backed by the local hardware enclave.
 Configure Git to use Locksmith:
   git config gpg.program "locksmith git-sign"

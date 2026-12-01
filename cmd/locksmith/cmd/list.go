@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,8 +14,10 @@ import (
 var listDetails bool
 
 var listCmd = &cobra.Command{
-	Use:   "list",
-	Short: "List stored keys (or full metadata with --details)",
+	Use:     "list",
+	Aliases: []string{"ls"},
+	GroupID: GroupCoreSecrets,
+	Short:   "[Agent-Safe] List stored secret keys (values redacted; alias: ls)",
 	Long:  "List stored secrets. By default this shows a concise table. Use --details to show full metadata for each secret, including secret type, owner app, source URL, and metadata map. Detailed metadata is returned from listing/cache paths and does not perform per-key secret reads.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -24,7 +27,13 @@ var listCmd = &cobra.Command{
 		}
 
 		if len(items) == 0 {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No secrets stored.")
+			if jsonOutput {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "[]")
+				return nil
+			}
+			if !globalQuiet {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No secrets stored.")
+			}
 			return nil
 		}
 
@@ -34,6 +43,42 @@ var listCmd = &cobra.Command{
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
+
+		if jsonOutput {
+			type listJSONItem struct {
+				Key       string `json:"key"`
+				CreatedAt string `json:"created_at,omitempty"`
+				ExpiresAt string `json:"expires_at,omitempty"`
+				Status    string `json:"status"`
+			}
+			outItems := make([]listJSONItem, 0, len(keys))
+			for _, key := range keys {
+				md := items[key]
+				status := "unknown"
+				if md != nil && !md.ExpiresAt.IsZero() {
+					switch md.GetExpirationStatus(threshold) {
+					case locksmith.StatusExpired:
+						status = "expired"
+					case locksmith.StatusExpiring:
+						status = "expiring"
+					default:
+						status = "valid"
+					}
+				}
+				entry := listJSONItem{Key: key, Status: status}
+				if md != nil && !md.CreatedAt.IsZero() {
+					entry.CreatedAt = md.CreatedAt.Format(time.RFC3339)
+				}
+				if md != nil && !md.ExpiresAt.IsZero() {
+					entry.ExpiresAt = md.ExpiresAt.Format(time.RFC3339)
+				}
+				outItems = append(outItems, entry)
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			return enc.Encode(outItems)
+		}
 
 		if listDetails {
 			for i, key := range keys {

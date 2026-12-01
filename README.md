@@ -28,18 +28,25 @@
 ## Installation
 
 ### Homebrew (macOS)
-The **preferred method** for installing Locksmith on macOS. This packages the core CLI (`locksmith`), Summon provider (`summon-locksmith`), Git credential helper (`git-credential-locksmith`), and the Desktop Cockpit GUI (`locksmith-cockpit`):
+The **preferred method** for installing Locksmith on macOS via the unified [`bonjoski/tap`](https://github.com/bonjoski/homebrew-tap) (legacy mirror: `bonjoski/locksmith`). This packages the core CLI (`locksmith`), Summon provider (`summon-locksmith`), Git credential helper (`git-credential-locksmith`), and the Desktop Cockpit GUI (`locksmith-cockpit`):
 
 ```bash
 brew tap bonjoski/tap
-brew install locksmith
+brew install bonjoski/tap/locksmith
 ```
 
 #### Troubleshooting `Permission denied (publickey)`
 If you encounter a `publickey` error despite the repository being public, your local Git config is likely forcing SSH for all GitHub connections. You can bypass this for just this command without changing your global configuration:
 ```bash
-GIT_CONFIG_GLOBAL=/dev/null brew tap bonjoski/locksmith
+GIT_CONFIG_GLOBAL=/dev/null brew tap bonjoski/tap
 ```
+
+### ⚡ Start Here (<60 Seconds)
+
+1. **Install signed binaries:** `brew install bonjoski/tap/locksmith` (verify provenance with `locksmith version --json`).
+2. **Audit your workstation & enclave (read-only, zero Touch ID prompts):** `locksmith doctor` (or `locksmith doctor --json`).
+3. **Preview & migrate a plaintext `.env` safely:** `locksmith migrate .env --dry-run`, then `locksmith migrate .env` (read-back verified before shredding; pass `--keep-source` to retain `.env`).
+4. **Run commands with zero plaintext secrets on disk:** `locksmith slice -- <your-cmd>` (FD-3 memory slice, zero env vars) or `locksmith run -- <your-cmd>` (ephemeral env injection). See [**`docs/use-cases/README.md`**](docs/use-cases/README.md) for full end-to-end recipes.
 
 ## Library Usage (Go Module)
 
@@ -57,10 +64,10 @@ When importing as a Go module, your build profile determines which compile-time 
 
 
 ### macOS Prerequisites
-- macOS with Touch ID or Apple Watch support.
-- Go 1.27.4.
+- macOS 13+ (Apple Silicon or T2 Intel) with Touch ID or Apple Watch support.
+- Go 1.27.4.4+ (when building from source).
 - Xcode Command Line Tools (`xcode-select --install`).
-- An Apple Developer ID is recommended for persistent trust, but ad-hoc signing (`-`) is supported for local development.
+- An Apple Developer ID is recommended for persistent Keychain/Secure Enclave `keychain-access-groups` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development.
 
 ### Windows Prerequisites
 - Windows 10/11 with Windows Hello support.
@@ -88,9 +95,9 @@ Every primary developer use case is backed by dedicated, copy-pasteable recipes 
 | **Zero-Plaintext MCP Injection** | Serve credentials to Claude Code / Cursor over local MCP with auto-expiring leases:<br/>`locksmith agent` (in `claude_desktop_config.json`) | [Guide](docs/use-cases/02-mcp-secret-injection.md) |
 | **Ephemeral Subshell Injection** | Launch an interactive subshell with in-memory secrets and auto-scrub:<br/>`locksmith env --ttl 300s -- zsh` | [Guide](docs/use-cases/03-ephemeral-subshell-injection.md) |
 | **Sovereign Local SPIFFE CA** | Issue short-lived mTLS X.509 SVID certificates for local microservices:<br/>`locksmith ca issue --spiffe-id spiffe://local.dev/workload/api` | [Guide](docs/use-cases/04-spiffe-svid-issuance.md) |
-| **60-Second Plaintext `.env` Migration (UB-CLI-v2)** | Import `.env` into Touch ID keychain in one amortized batch, harden `.gitignore`, and zero-overwrite shred `.env` (rejects symlinks fail-closed):<br/>`locksmith migrate .env` (`--why` / `--json` / `--keep-source`) | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
-| **Automated Plaintext `.env` Migration** | Scan legacy projects and migrate `.env` files into biometric storage:<br/>`locksmith doctor --migrate` | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
-| **Workstation SSH Enclave Custody, Cloud Plugins & Hygiene Doctor** | Run peer-attested `0600` SSH agent + Secure Enclave P-256 keys, shred plaintext `~/.ssh` keys, replace `~/.aws/credentials`/`~/.docker/config.json`/kube tokens with native plugins, and audit host dotfiles with zero raw secret output:<br/>`locksmith agent start` / `locksmith agent migrate <name> <key> --shred` / `locksmith aws-creds <profile>` / `locksmith doctor --workstation` | [Guide](docs/use-cases/workstation-ssh-and-cloud-custody.md) |
+| **60-Second Plaintext `.env` Migration (UB-CLI-v2)** | Preview keys/paths with zero writes (`--dry-run --json`), import `.env` into Touch ID keychain in one amortized batch, verify read-back, harden `.gitignore`, and zero-overwrite shred `.env` (rejects symlinks fail-closed):<br/>`locksmith migrate .env --dry-run` / `locksmith migrate .env` (`--why` / `--json` / `--keep-source` / `--shred`) | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
+| **Headless Lease TTL & Resident Daemon Lifecycle** | Non-interactively inspect active 300s biometric lease TTL, revoke leases, check daemon health, or clean up verified stale `0600` sockets (`0` Touch ID prompts):<br/>`locksmith step-up --status --json` / `locksmith step-up --revoke` / `locksmith daemon status\|health\|stop\|gc` | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
+| **Workstation SSH Enclave Custody, Cloud Plugins & Itemized Doctor** | Run peer-attested `0600` SSH agent + Secure Enclave P-256 keys, shred plaintext `~/.ssh` keys, replace `~/.aws/credentials`/`~/.docker/config.json`/kube tokens with native plugins, and run itemized workstation/enclave/entitlement/socket diagnostics with zero raw secret output:<br/>`locksmith agent start` / `locksmith agent migrate <name> <key> --shred` / `locksmith aws-creds <profile>` / `locksmith doctor --json` | [Guide](docs/use-cases/workstation-ssh-and-cloud-custody.md) |
 
 ---
 

@@ -2,6 +2,7 @@ package ux
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -18,6 +19,7 @@ type FixForwardError struct {
 	DeepWhy        string   `json:"deep_why,omitempty"`
 	References     []string `json:"references,omitempty"`
 	ExitCode       int      `json:"exit_code"`
+	Rendered       bool     `json:"-"`
 }
 
 func (e *FixForwardError) Error() string {
@@ -68,6 +70,7 @@ func (e *FixForwardError) Render(w io.Writer, asJSON bool, showWhy bool) error {
 	if e == nil {
 		return nil
 	}
+	e.Rendered = true
 	if asJSON {
 		return e.renderJSON(w)
 	}
@@ -93,6 +96,82 @@ func (e *FixForwardError) Render(w io.Writer, asJSON bool, showWhy bool) error {
 		return e.renderDeepWhy(w, deepWhy)
 	}
 	return nil
+}
+
+// RenderErrorOptions controls UB-CLI-v2 error rendering.
+type RenderErrorOptions struct {
+	AsJSON  bool
+	ShowWhy bool
+	Quiet   bool
+}
+
+// RenderError renders any CLI error using the UB-CLI-v2 FixForwardError format
+// (strict JSON when AsJSON is true, or <=3 calm lines to w otherwise) and returns
+// the canonical process exit code. Already-rendered FixForwardErrors are not duplicated.
+func RenderError(w io.Writer, err error, opts RenderErrorOptions) int {
+	if err == nil {
+		return 0
+	}
+	var ffe *FixForwardError
+	if errors.As(err, &ffe) {
+		code := ffe.ExitCode
+		if code == 0 {
+			code = 1
+		}
+		if !ffe.Rendered && w != nil {
+			_ = ffe.Render(w, opts.AsJSON, opts.ShowWhy)
+		}
+		return code
+	}
+
+	wrapped := wrapAsFixForward(err)
+	if w != nil {
+		_ = wrapped.Render(w, opts.AsJSON, opts.ShowWhy)
+	}
+	return wrapped.ExitCode
+}
+
+func wrapAsFixForward(err error) *FixForwardError {
+	msg := sanitizeSingleLine(err.Error())
+	lower := strings.ToLower(msg)
+	if isUsageErrorMessage(lower) {
+		return &FixForwardError{
+			Tool:           "locksmith",
+			Code:           "ERR_INVALID_USAGE",
+			Summary:        msg,
+			RemediationCmd: "locksmith --help",
+			WhyOneLiner:    "Run 'locksmith <command> --help' to inspect valid commands, arguments, and flags.",
+			ExitCode:       2,
+		}
+	}
+	return &FixForwardError{
+		Tool:           "locksmith",
+		Code:           "ERR_COMMAND_FAILED",
+		Summary:        msg,
+		RemediationCmd: "locksmith doctor",
+		WhyOneLiner:    "Run 'locksmith doctor' to inspect local vault health or re-run with --why.",
+		ExitCode:       1,
+	}
+}
+
+func isUsageErrorMessage(lower string) bool {
+	usageFragments := []string{
+		"unknown flag",
+		"unknown shorthand flag",
+		"unknown command",
+		"flag needs an argument",
+		"invalid argument",
+		"accepts ",
+		"requires at least",
+		"requires at most",
+		"required flag",
+	}
+	for _, frag := range usageFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatWhyLine(why, deepWhy string, showWhy bool) string {

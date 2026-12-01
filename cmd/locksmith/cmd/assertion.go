@@ -21,8 +21,9 @@ var (
 )
 
 var signAssertionCmd = &cobra.Command{
-	Use:   "sign-assertion",
-	Short: "Synthesize a hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertion",
+	Use:     "sign-assertion",
+	GroupID: GroupIdentity,
+	Short:   "[Agent-Safe] Synthesize a hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertion",
 	Long: `Synthesize a short-lived, hardware-enclave-backed client assertion token
 (RFC 7523 JWT or WebAuthn assertion) for authentication against cloud IdPs (AWS IAM, GitHub)
 without storing static API keys or unencrypted software private keys on disk.`,
@@ -77,5 +78,4 @@ func init() {
 	signAssertionCmd.Flags().StringVar(&assertionNonce, "nonce", "", "Anti-replay nonce/challenge")
 	signAssertionCmd.Flags().DurationVar(&assertionValidity, "validity", 60*time.Second, "Assertion validity duration (max 5m)")
 	signAssertionCmd.Flags().StringVar(&assertionFormat, "format", "jwt", "Assertion format: 'jwt' (RFC 7523) or 'webauthn'")
-	signAssertionCmd.Flags().BoolVar(&jsonOutput, "json", false, "Output detailed assertion metadata in JSON")
 }

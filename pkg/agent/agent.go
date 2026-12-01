@@ -225,12 +225,31 @@ func MigrateKey(ls *locksmith.Locksmith, keyPath, name string, passphrase []byte
 	}
 
 	if shred {
+		if !verifySecretStored(ls, secretName) {
+			return &rec, fmt.Errorf("read-back verification failed for %q; plaintext key %q was NOT shredded", secretName, cleanPath)
+		}
 		if err := shredRegularFile(cleanPath); err != nil {
 			return &rec, fmt.Errorf("key imported into Locksmith, but shredding %q failed: %w", cleanPath, err)
 		}
 	}
 
 	return &rec, nil
+}
+
+func verifySecretStored(ls *locksmith.Locksmith, secretName string) bool {
+	if keys, err := ls.ListKeyNames(); err == nil {
+		for _, k := range keys {
+			if k == secretName {
+				return true
+			}
+		}
+	}
+	if ls.Cache != nil {
+		if sec, err := ls.Cache.Get(secretName); err == nil && sec != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // shredRegularFile overwrites a regular file in-place with zeros, syncs to storage, and unlinks it.

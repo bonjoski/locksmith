@@ -478,6 +478,80 @@ func (lm *LeaseManager) ActiveCount() int {
 	return len(lm.activeLeases)
 }
 
+// DefaultLeaseBurstLimit is the per-session burst capacity advertised in read-only LeaseStatus probes.
+const DefaultLeaseBurstLimit = 32
+
+// LeaseSummary returns read-only lease and session TTL metadata without exposing any secret bytes.
+func (lm *LeaseManager) LeaseSummary() (activeLease bool, remainingSec int64, activeCount int, burstRemaining int) {
+	if lm == nil {
+		return false, 0, 0, DefaultLeaseBurstLimit
+	}
+	lm.mu.RLock()
+	defer lm.mu.RUnlock()
+
+	now := time.Now()
+	var maxRem time.Duration
+	for _, l := range lm.activeLeases {
+		if l == nil || l.Revoked {
+			continue
+		}
+		if rem := l.ExpiresAt.Sub(now); rem > 0 {
+			activeCount++
+			if rem > maxRem {
+				maxRem = rem
+			}
+		}
+	}
+	for _, st := range lm.sessionTokens {
+		if st == nil {
+			continue
+		}
+		if rem := st.ExpiresAt.Sub(now); rem > 0 {
+			if rem > maxRem {
+				maxRem = rem
+			}
+		}
+	}
+	remainingSec = int64(maxRem.Seconds())
+	if maxRem > 0 && remainingSec == 0 {
+		remainingSec = 1
+	}
+	activeLease = maxRem > 0
+	burstRemaining = DefaultLeaseBurstLimit - activeCount
+	if burstRemaining < 0 {
+		burstRemaining = 0
+	}
+	return activeLease, remainingSec, activeCount, burstRemaining
+}
+
+// RevokeAll immediately revokes all active leases, opaque leases, and session tokens,
+// zeroizing all in-memory opaque lease buffers. Returns total revoked entries.
+func (lm *LeaseManager) RevokeAll() int {
+	if lm == nil {
+		return 0
+	}
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+
+	revoked := 0
+	for id, lease := range lm.activeLeases {
+		lm.revokeLocked(lease)
+		lm.logLeaseRevoked(lease, "Lease revoked via revoke_all")
+		delete(lm.activeLeases, id)
+		revoked++
+	}
+	for id, ol := range lm.opaqueLeases {
+		ol.zeroAndStop()
+		delete(lm.opaqueLeases, id)
+		revoked++
+	}
+	for id := range lm.sessionTokens {
+		delete(lm.sessionTokens, id)
+		revoked++
+	}
+	return revoked
+}
+
 // ListLeases returns snapshots of all currently active ephemeral leases.
 func (lm *LeaseManager) ListLeases() []*ActiveLease {
 	lm.mu.RLock()

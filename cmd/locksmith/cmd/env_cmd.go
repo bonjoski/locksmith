@@ -18,8 +18,9 @@ var (
 )
 
 var envCmd = &cobra.Command{
-	Use:   "env",
-	Short: "Export secrets as shell environment variables",
+	Use:     "env",
+	GroupID: GroupExecution,
+	Short:   "[Human-Interactive] Export secrets as shell env-vars (eval \"$(locksmith env)\")",
 	Long: `Export secrets defined under shell.env in ~/.locksmith/config.yml as shell
 export statements. Designed to be eval'd in your shell profile:
 

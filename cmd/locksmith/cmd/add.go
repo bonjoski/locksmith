@@ -23,7 +23,8 @@ const defaultAddTTL = 30 * 24 * time.Hour
 
 var addCmd = &cobra.Command{
 	Use:     "add <key> <secret>",
-	Short:   "Store a secret",
+	GroupID: GroupCoreSecrets,
+	Short:   "[Human-Interactive] Store a secret in the biometric vault",
 	Long:    "Store a secret.\n\nIf key/secret args are omitted, locksmith prompts interactively. During interactive add,\noptional rotation metadata is also prompted:\n- secret type: password | api_key | oauth_token | token\n- owner app: provider/application identifier (for example: github, gitlab)\n- source URL: rotation endpoint URL\n\nAll metadata fields are optional and may be left blank.",
 	Example: "  locksmith add my/key my-secret\n  locksmith add my/key my-secret --type oauth_token --owner-app github --source-url https://api.github.com\n  locksmith add\n  locksmith add github.com myuser --git",
 	Args:    cobra.MaximumNArgs(2),

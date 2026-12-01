@@ -39,6 +39,8 @@ type BatchStore interface {
 	// StoreSecret persists a single key under the migrated project namespace.
 	// Implementations must NOT log or retain plaintext value bytes beyond storage.
 	StoreSecret(ctx context.Context, key string, value []byte, expiresAt time.Time, metadata map[string]string) error
+	// Exists verifies read-back presence of a stored key without exposing its raw value.
+	Exists(ctx context.Context, key string) (bool, error)
 }
 
 // LocksmithAdapter adapts *locksmith.Locksmith to BatchStore with single-session amortization.
@@ -84,34 +86,67 @@ func (a *LocksmithAdapter) StoreSecret(_ context.Context, key string, value []by
 	)
 }
 
+// Exists performs read-back presence verification without re-prompting biometrics or leaking values.
+func (a *LocksmithAdapter) Exists(_ context.Context, key string) (bool, error) {
+	if a == nil || a.LS == nil {
+		return false, fmt.Errorf("locksmith store is not initialized")
+	}
+	if keys, err := a.LS.ListKeyNames(); err == nil {
+		for _, k := range keys {
+			if k == key {
+				return true, nil
+			}
+		}
+	}
+	if a.LS.Cache != nil {
+		if sec, err := a.LS.Cache.Get(key); err == nil && sec != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Options controls `locksmith migrate .env`.
 type Options struct {
 	WorkspaceRoot     string
 	EnvFile           string
 	ProjectName       string
 	KeepSource        bool
+	DryRun            bool
 	NonInteractive    bool
 	HasAmbientSession bool
 	ExpiresIn         time.Duration
 	Store             BatchStore
 }
 
+// PlannedEntry describes a single secret scheduled for import during --dry-run.
+// Raw secret values are NEVER stored or serialized — only key name, target path, and byte length.
+type PlannedEntry struct {
+	Key        string `json:"key"`
+	TargetPath string `json:"target_path"`
+	ValueBytes int    `json:"value_bytes"`
+}
+
 // Result is the UB-CLI-v2 structured summary emitted by `locksmith migrate`.
 // Secret values are NEVER stored in Result.
 type Result struct {
-	Tool              string   `json:"tool"`
-	Status            string   `json:"status"`
-	Project           string   `json:"project"`
-	Namespace         string   `json:"namespace"`
-	SourceFile        string   `json:"source_file"`
-	ImportedCount     int      `json:"imported_count"`
-	Keys              []string `json:"keys"`
-	Shredded          bool     `json:"shredded"`
-	KeepSourceWarning string   `json:"keep_source_warning,omitempty"`
-	GitignoreUpdated  bool     `json:"gitignore_updated"`
-	NextCmd           string   `json:"next_cmd"`
-	Why               string   `json:"why"`
-	DeepWhy           string   `json:"deep_why,omitempty"`
+	Tool                string         `json:"tool"`
+	Status              string         `json:"status"`
+	DryRun              bool           `json:"dry_run,omitempty"`
+	Project             string         `json:"project"`
+	Namespace           string         `json:"namespace"`
+	SourceFile          string         `json:"source_file"`
+	ImportedCount       int            `json:"imported_count"`
+	VerifiedCount       int            `json:"verified_count,omitempty"`
+	Keys                []string       `json:"keys"`
+	PlannedEntries      []PlannedEntry `json:"planned_entries,omitempty"`
+	PlannedGitignoreAdd []string       `json:"planned_gitignore_additions,omitempty"`
+	Shredded            bool           `json:"shredded"`
+	KeepSourceWarning   string         `json:"keep_source_warning,omitempty"`
+	GitignoreUpdated    bool           `json:"gitignore_updated"`
+	NextCmd             string         `json:"next_cmd"`
+	Why                 string         `json:"why"`
+	DeepWhy             string         `json:"deep_why,omitempty"`
 }
 
 type parsedEntry struct {
@@ -126,21 +161,23 @@ func HasAmbientSessionTicket() bool {
 }
 
 func validateMigrateOptions(opts Options) (absRoot, relEnv, project string, err error) {
-	if opts.Store == nil {
-		return "", "", "", &ux.FixForwardError{
-			Tool: "locksmith", Code: "LOCKSMITH_STORE_UNAVAILABLE",
-			Summary: "Locksmith vault backend is not initialized", RemediationCmd: "locksmith list",
-			WhyOneLiner: "A working local keychain backend is required before migrating secrets.", ExitCode: 1,
+	if !opts.DryRun {
+		if opts.Store == nil {
+			return "", "", "", &ux.FixForwardError{
+				Tool: "locksmith", Code: "LOCKSMITH_STORE_UNAVAILABLE",
+				Summary: "Locksmith vault backend is not initialized", RemediationCmd: "locksmith list",
+				WhyOneLiner: "A working local keychain backend is required before migrating secrets.", ExitCode: 1,
+			}
 		}
-	}
-	if opts.NonInteractive && opts.Store.RequiresInteractiveUnlock() && !opts.HasAmbientSession {
-		return "", "", "", &ux.FixForwardError{
-			Tool: "locksmith", Code: "ERR_BIOMETRIC_INTERACTION_REQUIRED",
-			Summary: "Biometric unlock paused in headless --non-interactive mode without an ambient session ticket",
-			RemediationCmd: "fabrial session begin --ttl 30m",
-			WhyOneLiner: "Headless coding agents must never block on interactive Touch ID prompts across parallel worktrees.",
-			DeepWhy: "Run `fabrial session begin` once from an interactive terminal to mint an amortized local session ticket, or run `locksmith migrate .env` interactively.",
-			References: []string{"UB-CLI-v2#multi-agent-concurrency"}, ExitCode: 82,
+		if opts.NonInteractive && opts.Store.RequiresInteractiveUnlock() && !opts.HasAmbientSession {
+			return "", "", "", &ux.FixForwardError{
+				Tool: "locksmith", Code: "ERR_BIOMETRIC_INTERACTION_REQUIRED",
+				Summary:        "Biometric unlock paused in headless --non-interactive mode without an ambient lease",
+				RemediationCmd: "locksmith step-up",
+				WhyOneLiner:    "Run 'locksmith step-up' to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
+				DeepWhy:        "Headless coding agents must never block on interactive Touch ID prompts across parallel worktrees. Run 'locksmith step-up' from an interactive terminal to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
+				References:     []string{"UB-CLI-v2#multi-agent-concurrency"}, ExitCode: 82,
+			}
 		}
 	}
 	wsDir := strings.TrimSpace(opts.WorkspaceRoot)
@@ -328,8 +365,33 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	namespace := "project/" + project
+	planned := make([]PlannedEntry, 0, len(entries))
+	keyNames := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		keyNames = append(keyNames, entry.key)
+		planned = append(planned, PlannedEntry{
+			Key:        entry.key,
+			TargetPath: namespace + "/" + entry.key,
+			ValueBytes: len(entry.value),
+		})
+	}
+
+	if opts.DryRun {
+		existingGI, giErr := readExistingGitignore(root, ".gitignore")
+		if giErr != nil {
+			return nil, giErr
+		}
+		plannedGI := missingGitignoreRules(existingGI)
+		return buildDryRunResult(project, namespace, relEnv, keyNames, planned, plannedGI, opts.KeepSource), nil
+	}
+
 	keys, err := storeMigratedBatch(ctx, opts, project, relEnv, namespace, entries)
 	if err != nil {
+		return nil, err
+	}
+
+	// Read-back verification gate: verify every written key exists before mutating .gitignore or shredding source .env.
+	if err := verifyMigratedBatch(ctx, opts.Store, namespace, keys, relEnv); err != nil {
 		return nil, err
 	}
 
@@ -342,7 +404,60 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildMigrateResult(project, namespace, relEnv, keys, shredded, keepWarning, gitignoreUpdated), nil
+	res := buildMigrateResult(project, namespace, relEnv, keys, shredded, keepWarning, gitignoreUpdated)
+	res.VerifiedCount = len(keys)
+	return res, nil
+}
+
+func verifyMigratedBatch(ctx context.Context, store BatchStore, namespace string, keys []string, relEnv string) error {
+	for _, k := range keys {
+		fullKey := namespace + "/" + k
+		exists, err := store.Exists(ctx, fullKey)
+		if err != nil || !exists {
+			return &ux.FixForwardError{
+				Tool:           "locksmith",
+				Code:           "LOCKSMITH_VERIFY_FAILED",
+				Summary:        fmt.Sprintf("Read-back verification failed for key %s; source %s was NOT shredded", k, relEnv),
+				RemediationCmd: "locksmith doctor",
+				WhyOneLiner:    "locksmith requires read-back confirmation in the vault before shredding plaintext .env files.",
+				ExitCode:       1,
+			}
+		}
+	}
+	return nil
+}
+
+func buildDryRunResult(project, namespace, relEnv string, keys []string, planned []PlannedEntry, plannedGI []string, keepSource bool) *Result {
+	nextCmd := fmt.Sprintf("locksmith migrate %s --project %s", relEnv, project)
+	if keepSource {
+		nextCmd += " --keep-source"
+	}
+	shredPlan := "would zero-overwrite and unlink " + relEnv + " after read-back verification"
+	if keepSource {
+		shredPlan = "would keep " + relEnv + " on disk (--keep-source)"
+	}
+	return &Result{
+		Tool:                "locksmith",
+		Status:              "dry_run",
+		DryRun:              true,
+		Project:             project,
+		Namespace:           namespace,
+		SourceFile:          relEnv,
+		ImportedCount:       0,
+		Keys:                keys,
+		PlannedEntries:      planned,
+		PlannedGitignoreAdd: plannedGI,
+		Shredded:            false,
+		GitignoreUpdated:    false,
+		NextCmd:             nextCmd,
+		Why:                 fmt.Sprintf("Dry-run validated %d key(s) under %s (0 keychain writes, 0 disk changes; %s).", len(keys), namespace, shredPlan),
+		DeepWhy: fmt.Sprintf(
+			"Dry-run opened %s inside os.OpenRoot (symlink/1MB/binary checks passed), parsed %d keys without printing raw values, and zeroized all in-memory buffers.\n"+
+				"Planned .gitignore additions: %d rule(s).\n"+
+				"No secrets were written and %s was not modified.",
+			relEnv, len(keys), len(plannedGI), relEnv,
+		),
+	}
 }
 
 func zeroEntries(entries []parsedEntry) {
@@ -378,6 +493,39 @@ func buildMigrateResult(project, namespace, relEnv string, keys []string, shredd
 	}
 }
 
+func (r *Result) renderDryRun(w io.Writer, showWhy bool) error {
+	if _, err := fmt.Fprintf(w, "✓ locksmith (dry-run): validated %d secrets in %s -> %s (0 writes, 0 values shown)\n",
+		len(r.PlannedEntries),
+		ux.SanitizeTerminalText(r.SourceFile),
+		ux.SanitizeTerminalText(r.Namespace),
+	); err != nil {
+		return err
+	}
+	for _, pe := range r.PlannedEntries {
+		if _, err := fmt.Fprintf(w, "  • %s -> %s (%d bytes)\n",
+			ux.SanitizeTerminalText(pe.Key),
+			ux.SanitizeTerminalText(pe.TargetPath),
+			pe.ValueBytes,
+		); err != nil {
+			return err
+		}
+	}
+	if len(r.PlannedGitignoreAdd) > 0 {
+		if _, err := fmt.Fprintf(w, "  .gitignore plan: +%s\n", ux.SanitizeTerminalText(strings.Join(r.PlannedGitignoreAdd, ", "))); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(w, "  Next: %s\n", ux.SanitizeTerminalText(r.NextCmd)); err != nil {
+		return err
+	}
+	if showWhy && r.DeepWhy != "" {
+		_, err := fmt.Fprintf(w, "\n  Deep Dive (--why):\n  %s\n",
+			strings.ReplaceAll(ux.SanitizeTerminalText(r.DeepWhy), "\n", "\n  "))
+		return err
+	}
+	return nil
+}
+
 // Render prints the calm UB-CLI-v2 summary (<=3 lines by default), --why deep dive, or --json.
 func (r *Result) Render(w io.Writer, asJSON bool, showWhy bool) error {
 	if r == nil {
@@ -387,6 +535,9 @@ func (r *Result) Render(w io.Writer, asJSON bool, showWhy bool) error {
 		enc := json.NewEncoder(w)
 		enc.SetEscapeHTML(false)
 		return enc.Encode(r)
+	}
+	if r.DryRun {
+		return r.renderDryRun(w, showWhy)
 	}
 
 	shredSummary := "and shredded " + r.SourceFile

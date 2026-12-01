@@ -7,8 +7,9 @@ import (
 )
 
 var execCmd = &cobra.Command{
-	Use:   "exec <integration> [--] [args...]",
-	Short: "Run a configured integration command with Locksmith-backed environment variables",
+	Use:     "exec <integration> [--] [args...]",
+	GroupID: GroupExecution,
+	Short:   "[Human-Interactive] Run a configured integration command with env-var secrets",
 	Long: `Run a configured integration command with Locksmith-backed environment variables.
 
 Built-in integrations:
