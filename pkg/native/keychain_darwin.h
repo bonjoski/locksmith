@@ -27,6 +27,7 @@ KeychainListResult keychain_list(const char *service, bool use_biometrics,
                                  const char *prompt);
 
 int keychain_biometric_auth(const char *reason);
+void keychain_set_biometric_reuse_duration(double seconds);
 char *keychain_get_auth_error_message(int code);
 
 void free_keychain_result(KeychainResult result);

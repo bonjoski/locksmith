@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -24,6 +25,12 @@ var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported
 func EnclaveIsAvailable() bool {
 	return false
 }
+
+// SetEnclaveCachePolicy is a no-op when built without -tags locksmith_enclave.
+func SetEnclaveCachePolicy(_, _ time.Duration) {}
+
+// ClearEnclaveSession is a no-op when built without -tags locksmith_enclave.
+func ClearEnclaveSession() {}
 
 // EnclaveGenerateP256 generates a non-exportable NIST P-256 private key inside the
 // Apple Secure Enclave and returns its uncompressed X9.62 public key bytes (0x04 || X || Y).

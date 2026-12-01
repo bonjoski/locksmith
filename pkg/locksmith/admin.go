@@ -56,8 +56,11 @@ func (l *Locksmith) SetWithContext(
 		return err
 	}
 
-	// Update cache as well
-	return l.Cache.Set(key, secret, DefaultCacheTTL)
+	// Update cache as well (when caching is enabled)
+	if ttl := l.effectiveCacheTTL(); ttl > 0 {
+		return l.Cache.Set(key, secret, ttl)
+	}
+	return nil
 }
 
 // Delete removes a secret from the keychain and cache

@@ -4,10 +4,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	yaml "gopkg.in/yaml.v3"
 )
+
+const (
+	// DefaultBiometricReuseTTL is the default macOS LAContext Touch ID reuse window (Apple hardware max: 5m).
+	DefaultBiometricReuseTTL = 5 * time.Minute
+	// MaxBiometricReuseTTL matches Apple's LATouchIDAuthenticationMaximumAllowableReuseDuration (300s).
+	MaxBiometricReuseTTL = 5 * time.Minute
+	// DefaultEnclaveSessionTTL is the default in-process Secure Enclave LAContext session cache window.
+	DefaultEnclaveSessionTTL = 15 * time.Minute
+	// MaxEnclaveSessionTTL bounds Secure Enclave LAContext session reuse to an 8-hour workday.
+	MaxEnclaveSessionTTL = 8 * time.Hour
+	// MaxVaultCacheTTL bounds encrypted vault secret cache retention to 24 hours.
+	MaxVaultCacheTTL = 24 * time.Hour
+)
+
+// CacheConfig configures vault secret caching and biometric Touch ID amortization in ~/.locksmith/config.yml.
+type CacheConfig struct {
+	TTL               string `yaml:"ttl,omitempty"`                 // Vault encrypted cache TTL (default "1h", "0" disables, max "24h")
+	BiometricReuseTTL string `yaml:"biometric_reuse_ttl,omitempty"` // macOS Touch ID LAContext reuse window (default "5m", max "5m", "0" disables)
+	EnclaveSessionTTL string `yaml:"enclave_session_ttl,omitempty"` // SSH agent Secure Enclave LAContext session cache (default "15m", max "8h", "0" disables)
+}
 
 // NotificationConfig holds notification-related settings
 type NotificationConfig struct {
@@ -55,6 +76,7 @@ type ShellConfig struct {
 type Config struct {
 	Notifications NotificationConfig           `yaml:"notifications"`
 	Auth          AuthConfig                   `yaml:"auth"`
+	Cache         CacheConfig                  `yaml:"cache,omitempty"`
 	Rotation      []RotationRule               `yaml:"rotation"` // Rotation rules
 	Integrations  map[string]IntegrationConfig `yaml:"integrations,omitempty"`
 	AccessControl AccessControl                `yaml:"access_control"`
@@ -74,6 +96,11 @@ func LoadConfig() (*Config, error) {
 		},
 		Auth: AuthConfig{
 			RequireBiometrics: true, // Fail secure by default
+		},
+		Cache: CacheConfig{
+			TTL:               "1h",
+			BiometricReuseTTL: "5m",
+			EnclaveSessionTTL: "15m",
 		},
 	}
 
@@ -112,6 +139,54 @@ func (c *Config) GetExpiringThreshold() (time.Duration, error) {
 
 	// Parse custom formats (d, w, mo, y)
 	return ParseDuration(c.Notifications.ExpiringThreshold)
+}
+
+func parseBoundedCacheDuration(raw string, def, max time.Duration) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return def
+	}
+	if trimmed == "0" || trimmed == "0s" || strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "disabled") {
+		return 0
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		d, err = ParseDuration(trimmed)
+		if err != nil {
+			return def
+		}
+	}
+	if d < 0 {
+		return 0
+	}
+	if max > 0 && d > max {
+		return max
+	}
+	return d
+}
+
+// GetCacheTTL returns the configured vault encrypted cache TTL (0 disables caching).
+func (c *Config) GetCacheTTL() time.Duration {
+	if c == nil {
+		return DefaultCacheTTL
+	}
+	return parseBoundedCacheDuration(c.Cache.TTL, DefaultCacheTTL, MaxVaultCacheTTL)
+}
+
+// GetBiometricReuseTTL returns the configured macOS Touch ID LAContext reuse duration (capped at 5m).
+func (c *Config) GetBiometricReuseTTL() time.Duration {
+	if c == nil {
+		return DefaultBiometricReuseTTL
+	}
+	return parseBoundedCacheDuration(c.Cache.BiometricReuseTTL, DefaultBiometricReuseTTL, MaxBiometricReuseTTL)
+}
+
+// GetEnclaveSessionTTL returns the configured Secure Enclave SSH agent LAContext session cache duration (capped at 8h).
+func (c *Config) GetEnclaveSessionTTL() time.Duration {
+	if c == nil {
+		return DefaultEnclaveSessionTTL
+	}
+	return parseBoundedCacheDuration(c.Cache.EnclaveSessionTTL, DefaultEnclaveSessionTTL, MaxEnclaveSessionTTL)
 }
 
 // ParseDuration parses duration strings like "7d", "2w", "1mo", "1y"

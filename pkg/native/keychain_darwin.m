@@ -2,12 +2,48 @@
 #import <Foundation/Foundation.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
+#include <stdatomic.h>
+
+// Default Touch ID reuse duration (seconds), clamped to Apple's hardware maximum (300s).
+static _Atomic double g_biometric_reuse_seconds = 300.0;
+
+void keychain_set_biometric_reuse_duration(double seconds) {
+    if (seconds < 0.0) {
+        seconds = 0.0;
+    }
+    double maxReuse = (double)LATouchIDAuthenticationMaximumAllowableReuseDuration;
+    if (seconds > maxReuse) {
+        seconds = maxReuse;
+    }
+    atomic_store(&g_biometric_reuse_seconds, seconds);
+}
+
+// Metadata-only Keychain existence check that never triggers Touch ID or reads secret bytes.
+static BOOL keychain_item_exists(NSString *serviceNS, NSString *accountNS) {
+    NSDictionary *existsQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: serviceNS,
+        (__bridge id)kSecAttrAccount: accountNS,
+        (__bridge id)kSecReturnAttributes: @NO,
+        (__bridge id)kSecReturnData: @NO,
+    };
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)existsQuery, NULL);
+    return status != errSecItemNotFound;
+}
 
 // Helper function for manual biometric authentication
 // Returns 0 on success, or an error code otherwise
 static int perform_biometric_auth(const char *reason_str) {
     LAContext *context = [[LAContext alloc] init];
     context.localizedFallbackTitle = @""; // Disable password fallback
+    double reuse = atomic_load(&g_biometric_reuse_seconds);
+    if (reuse > 0.0) {
+        double maxReuse = (double)LATouchIDAuthenticationMaximumAllowableReuseDuration;
+        if (reuse > maxReuse) {
+            reuse = maxReuse;
+        }
+        context.touchIDAuthenticationAllowableReuseDuration = reuse;
+    }
     
     NSString *reason = [NSString stringWithUTF8String:reason_str];
     if ([reason length] == 0) {
@@ -100,6 +136,15 @@ KeychainResult keychain_get(const char *service, const char *account,
                             bool use_biometrics, const char *prompt) {
   KeychainResult result = {NULL, 0, NULL};
 
+  NSString *serviceNS = [NSString stringWithUTF8String:service];
+  NSString *accountNS = [NSString stringWithUTF8String:account];
+
+  // Avoid prompting Touch ID for secrets that do not exist in Keychain.
+  if (!keychain_item_exists(serviceNS, accountNS)) {
+      result.error = strdup("Secret not found");
+      return result;
+  }
+
   if (use_biometrics) {
       int authCode = perform_biometric_auth(prompt ? prompt : "Authentication required to retrieve secret");
       if (authCode != 0) {
@@ -107,9 +152,6 @@ KeychainResult keychain_get(const char *service, const char *account,
           return result;
       }
   }
-
-  NSString *serviceNS = [NSString stringWithUTF8String:service];
-  NSString *accountNS = [NSString stringWithUTF8String:account];
 
   NSMutableDictionary *query = [NSMutableDictionary dictionary];
   query[(__bridge id)kSecClass] = (__bridge id)kSecClassGenericPassword;
@@ -142,6 +184,13 @@ KeychainResult keychain_delete(const char *service, const char *account,
                                bool use_biometrics, const char *prompt) {
   KeychainResult result = {NULL, 0, NULL};
 
+  NSString *serviceNS = [NSString stringWithUTF8String:service];
+  NSString *accountNS = [NSString stringWithUTF8String:account];
+
+  if (!keychain_item_exists(serviceNS, accountNS)) {
+      return result;
+  }
+
   if (use_biometrics) {
       int authCode = perform_biometric_auth(prompt ? prompt : "Authentication required to delete secret");
       if (authCode != 0) {
@@ -149,9 +198,6 @@ KeychainResult keychain_delete(const char *service, const char *account,
           return result;
       }
   }
-
-  NSString *serviceNS = [NSString stringWithUTF8String:service];
-  NSString *accountNS = [NSString stringWithUTF8String:account];
 
   NSMutableDictionary *query = [NSMutableDictionary dictionary];
   query[(__bridge id)kSecClass] = (__bridge id)kSecClassGenericPassword;

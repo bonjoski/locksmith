@@ -5,6 +5,91 @@ import Security
 
 private let enclaveKeychainService = "sh.locksmith.v2.enclave"
 
+private final class EnclaveAuthSession {
+    static let shared = EnclaveAuthSession()
+    private let lock = NSLock()
+    private var biometricReuseSeconds: TimeInterval = LATouchIDAuthenticationMaximumAllowableReuseDuration
+    private var sessionTTLSeconds: TimeInterval = 900.0
+    private var cachedContext: LAContext?
+    private var cachedExpiry: Date = .distantPast
+
+    func setPolicy(biometricReuse: TimeInterval, sessionTTL: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        let clampedReuse = min(max(biometricReuse, 0.0), LATouchIDAuthenticationMaximumAllowableReuseDuration)
+        let clampedSession = min(max(sessionTTL, 0.0), 28800.0)
+        biometricReuseSeconds = clampedReuse
+        sessionTTLSeconds = clampedSession
+        if clampedSession <= 0.0 {
+            cachedContext?.invalidate()
+            cachedContext = nil
+            cachedExpiry = .distantPast
+        }
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        cachedContext?.invalidate()
+        cachedContext = nil
+        cachedExpiry = .distantPast
+    }
+
+    func acquireContext() -> (context: LAContext, fromCache: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if sessionTTLSeconds > 0.0, let existing = cachedContext, now < cachedExpiry {
+            return (existing, true)
+        }
+        if cachedContext != nil {
+            cachedContext?.invalidate()
+            cachedContext = nil
+            cachedExpiry = .distantPast
+        }
+        return (makeFreshContextLocked(), false)
+    }
+
+    func makeFreshContext() -> LAContext {
+        lock.lock()
+        defer { lock.unlock() }
+        return makeFreshContextLocked()
+    }
+
+    private func makeFreshContextLocked() -> LAContext {
+        let ctx = LAContext()
+        ctx.localizedReason = "Locksmith SSH Agent: sign with Secure Enclave key"
+        ctx.localizedFallbackTitle = ""
+        if biometricReuseSeconds > 0.0 {
+            ctx.touchIDAuthenticationAllowableReuseDuration = biometricReuseSeconds
+        }
+        return ctx
+    }
+
+    func recordSuccess(_ ctx: LAContext) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard sessionTTLSeconds > 0.0 else {
+            return
+        }
+        if cachedContext !== ctx {
+            cachedContext?.invalidate()
+            cachedContext = ctx
+        }
+        cachedExpiry = Date().addingTimeInterval(sessionTTLSeconds)
+    }
+
+    func invalidateIfMatches(_ ctx: LAContext) {
+        lock.lock()
+        defer { lock.unlock() }
+        if cachedContext === ctx {
+            cachedContext?.invalidate()
+            cachedContext = nil
+            cachedExpiry = .distantPast
+        }
+    }
+}
+
 private func setError(_ outErr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, _ message: String) {
     guard let outErr = outErr else { return }
     outErr.pointee = strdup(message)
@@ -81,6 +166,19 @@ public func enclaveCKIsAvailable() -> Bool {
     return SecureEnclave.isAvailable
 }
 
+@_cdecl("enclave_ck_set_cache_policy")
+public func enclaveCKSetCachePolicy(_ biometricReuseSeconds: Double, _ sessionTTLSeconds: Double) {
+    EnclaveAuthSession.shared.setPolicy(
+        biometricReuse: biometricReuseSeconds,
+        sessionTTL: sessionTTLSeconds
+    )
+}
+
+@_cdecl("enclave_ck_clear_session")
+public func enclaveCKClearSession() {
+    EnclaveAuthSession.shared.clear()
+}
+
 @_cdecl("enclave_ck_generate_p256")
 public func enclaveCKGenerateP256(
     _ tagPtr: UnsafePointer<CChar>?,
@@ -139,6 +237,15 @@ public func enclaveCKGenerateP256(
     }
 }
 
+private func signWithContext(wrappedBlob: Data, payload: Data, context: LAContext) throws -> Data {
+    let key = try SecureEnclave.P256.Signing.PrivateKey(
+        dataRepresentation: wrappedBlob,
+        authenticationContext: context
+    )
+    let signature = try key.signature(for: payload)
+    return signature.derRepresentation
+}
+
 @_cdecl("enclave_ck_sign_p256")
 public func enclaveCKSignP256(
     _ tagPtr: UnsafePointer<CChar>?,
@@ -178,24 +285,32 @@ public func enclaveCKSignP256(
         payload = Data()
     }
 
-    let context = LAContext()
-    context.localizedReason = "Locksmith SSH Agent: sign with Secure Enclave key"
-    context.localizedFallbackTitle = ""
-
+    let (context, fromCache) = EnclaveAuthSession.shared.acquireContext()
     do {
-        let key = try SecureEnclave.P256.Signing.PrivateKey(
-            dataRepresentation: wrappedBlob,
-            authenticationContext: context
-        )
-        let signature = try key.signature(for: payload)
-        var derSig = signature.derRepresentation
+        var derSig = try signWithContext(wrappedBlob: wrappedBlob, payload: payload, context: context)
         defer {
             derSig.resetBytes(in: 0..<derSig.count)
         }
+        EnclaveAuthSession.shared.recordSuccess(context)
         return copyBytesToOut(derSig, outData, outLen, outErr)
     } catch {
-        setError(outErr, "Secure Enclave signing failed: \(error.localizedDescription)")
-        return -1
+        if !fromCache {
+            setError(outErr, "Secure Enclave signing failed: \(error.localizedDescription)")
+            return -1
+        }
+        EnclaveAuthSession.shared.invalidateIfMatches(context)
+        let fresh = EnclaveAuthSession.shared.makeFreshContext()
+        do {
+            var derSig = try signWithContext(wrappedBlob: wrappedBlob, payload: payload, context: fresh)
+            defer {
+                derSig.resetBytes(in: 0..<derSig.count)
+            }
+            EnclaveAuthSession.shared.recordSuccess(fresh)
+            return copyBytesToOut(derSig, outData, outLen, outErr)
+        } catch let retryErr {
+            setError(outErr, "Secure Enclave signing failed: \(retryErr.localizedDescription)")
+            return -1
+        }
     }
 }
 

@@ -120,12 +120,14 @@ func NewWithOptions(opts Options) (*Locksmith, error) {
 	ls := NewWithCache(cache)
 	ls.Options = opts
 
-	// Load configuration and populate AccessControl
+	// Load configuration and populate AccessControl + biometric/cache policies
 	cfg, cfgErr := LoadConfig()
 	if cfgErr == nil && cfg != nil {
 		ls.Config = cfg
 		ls.Options.AllowBinaries = cfg.AccessControl.AllowBinaries
 		ls.Options.DenyBinaries = cfg.AccessControl.DenyBinaries
+		native.SetBiometricReuseDuration(cfg.GetBiometricReuseTTL())
+		native.SetEnclaveCachePolicy(cfg.GetBiometricReuseTTL(), cfg.GetEnclaveSessionTTL())
 	}
 	return ls, nil
 }
@@ -280,8 +282,19 @@ func (l *Locksmith) getSecretNoRotate(key string) (*Secret, error) {
 	return l.getSecretNoRotateWithOptions(key, l.Options)
 }
 
+func (l *Locksmith) effectiveCacheTTL() time.Duration {
+	if l != nil && l.Config != nil {
+		return l.Config.GetCacheTTL()
+	}
+	return DefaultCacheTTL
+}
+
 func (l *Locksmith) checkActiveCache(key string, opts Options) *Secret {
-	if !opts.BypassCache && l.Cache != nil && !l.Cache.IsExpired(key, DefaultCacheTTL) {
+	ttl := l.effectiveCacheTTL()
+	if ttl <= 0 {
+		return nil
+	}
+	if !opts.BypassCache && l.Cache != nil && !l.Cache.IsExpired(key, ttl) {
 		if secret, err := l.Cache.Get(key); err == nil && secret != nil {
 			return secret
 		}
@@ -306,8 +319,8 @@ func (l *Locksmith) loadAndCacheSecret(key string, opts Options) (*Secret, error
 		return nil, unmarshalErr
 	}
 
-	if !opts.BypassCache && l.Cache != nil {
-		_ = l.Cache.Set(key, secret, DefaultCacheTTL)
+	if ttl := l.effectiveCacheTTL(); ttl > 0 && !opts.BypassCache && l.Cache != nil {
+		_ = l.Cache.Set(key, secret, ttl)
 	}
 
 	return cloneSecret(&secret), nil

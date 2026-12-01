@@ -57,8 +57,11 @@ func (l *Locksmith) SetWithContext(
 	if err != nil {
 		return err
 	}
-	// Update cache with secret containing copied value
-	return l.Cache.Set(key, secret, DefaultCacheTTL)
+	// Update cache with secret containing copied value (when caching is enabled)
+	if ttl := l.effectiveCacheTTL(); ttl > 0 {
+		return l.Cache.Set(key, secret, ttl)
+	}
+	return nil
 }
 
 // Delete removes a secret from the backend and cache.

@@ -3,7 +3,10 @@
 
 package native
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // ErrEnclaveUnsupported indicates hardware Secure Enclave key custody is unavailable on this platform.
 var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported on this platform")
@@ -12,6 +15,12 @@ var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported
 func EnclaveIsAvailable() bool {
 	return false
 }
+
+// SetEnclaveCachePolicy is a no-op on non-Darwin hosts.
+func SetEnclaveCachePolicy(_, _ time.Duration) {}
+
+// ClearEnclaveSession is a no-op on non-Darwin hosts.
+func ClearEnclaveSession() {}
 
 // EnclaveGenerateP256 is unsupported on non-Darwin hosts.
 func EnclaveGenerateP256(tag string, requireBiometrics bool) ([]byte, error) {

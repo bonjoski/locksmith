@@ -6,6 +6,9 @@
 #include <stdint.h>
 
 extern bool enclave_ck_is_available(void);
+extern void enclave_ck_set_cache_policy(double biometric_reuse_seconds,
+                                        double session_ttl_seconds);
+extern void enclave_ck_clear_session(void);
 extern int32_t enclave_ck_generate_p256(const char *tag, bool require_biometrics,
                                         uint8_t **out_data, size_t *out_len,
                                         char **out_err);

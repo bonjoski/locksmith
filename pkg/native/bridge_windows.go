@@ -6,10 +6,14 @@ package native
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/danieljoos/wincred"
 	"github.com/julian-bruyers/winhello-go"
 )
+
+// SetBiometricReuseDuration is a no-op on Windows.
+func SetBiometricReuseDuration(_ time.Duration) {}
 
 func Set(service, account string, data []byte, requireBiometrics bool) error {
 	defer func() {

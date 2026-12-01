@@ -11,8 +11,19 @@ package native
 import "C"
 import (
 	"errors"
+	"time"
 	"unsafe"
 )
+
+// SetBiometricReuseDuration configures macOS LAContext.touchIDAuthenticationAllowableReuseDuration
+// (clamped to Apple's 300s hardware limit; 0 disables reuse and prompts every time).
+func SetBiometricReuseDuration(d time.Duration) {
+	secs := d.Seconds()
+	if secs < 0 {
+		secs = 0
+	}
+	C.keychain_set_biometric_reuse_duration(C.double(secs))
+}
 
 func Set(service, account string, data []byte, requireBiometrics bool) error {
 	cService := C.CString(service)

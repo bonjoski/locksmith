@@ -6,9 +6,13 @@ package native
 import (
 	"fmt"
 	"os/exec"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
+
+// SetBiometricReuseDuration is a no-op on Linux.
+func SetBiometricReuseDuration(_ time.Duration) {}
 
 // performAuthPrompt uses pkexec to force an interactive authentication prompt
 // This emulates the biometric/interactive requirements from macOS/Windows on Linux.

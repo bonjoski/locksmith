@@ -22,6 +22,7 @@ static void enclave_ck_zero_and_free(uint8_t *buf, size_t len) {
 import "C"
 import (
 	"errors"
+	"time"
 	"unsafe"
 )
 
@@ -31,6 +32,25 @@ var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported
 // EnclaveIsAvailable reports whether Apple Silicon Secure Enclave hardware is available on this host.
 func EnclaveIsAvailable() bool {
 	return bool(C.enclave_ck_is_available())
+}
+
+// SetEnclaveCachePolicy configures macOS Touch ID reuse duration and in-process LAContext session TTL
+// for Secure Enclave signing (0 disables caching and prompts on every signature).
+func SetEnclaveCachePolicy(biometricReuse, sessionTTL time.Duration) {
+	reuseSecs := biometricReuse.Seconds()
+	if reuseSecs < 0 {
+		reuseSecs = 0
+	}
+	sessSecs := sessionTTL.Seconds()
+	if sessSecs < 0 {
+		sessSecs = 0
+	}
+	C.enclave_ck_set_cache_policy(C.double(reuseSecs), C.double(sessSecs))
+}
+
+// ClearEnclaveSession immediately invalidates any cached Secure Enclave LAContext session.
+func ClearEnclaveSession() {
+	C.enclave_ck_clear_session()
 }
 
 // EnclaveGenerateP256 generates a non-exportable NIST P-256 private key inside the
