@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- chore(lint): resolve 10 golangci-lint findings across docker_cred, ux, pinentry, and aiprovider
 - fix(build): emit Swift enclave bridge via swiftc -S + clang -c to avoid __LLVM section on CI (v3.5.2)
 - fix(native,agent): use entitlement-free CryptoKit Secure Enclave bridge and support vault Ed25519 keygen (v3.5.1)
 - feat(cli,doctor): ship UB-CLI-v2 ergonomics, itemized doctor, migrate dry-run & lease TTL probes (v3.5.0)
 - feat(agent,plugins,doctor): add peer-attested SSH agent, Secure Enclave P-256 keys, migrate --shred, AWS/Docker/Kube plugins & workstation doctor (v3.4.3, RFC-2026-11-28-72)
-- refactor(integrations): decouple private shield module into internal/redact & aiprovider (v3.4.2)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.
