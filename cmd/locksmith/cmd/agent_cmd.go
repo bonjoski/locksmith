@@ -54,7 +54,7 @@ var agentStartCmd = &cobra.Command{
 			return err
 		}
 		defer func() {
-			if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, netErrClosed) {
+			if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, errNetClosed) {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: error closing agent listener: %v\n", closeErr)
 			}
 			_ = os.Remove(cfg.SocketPath)
@@ -68,7 +68,7 @@ var agentStartCmd = &cobra.Command{
 	},
 }
 
-var netErrClosed = errors.New("use of closed network connection")
+var errNetClosed = errors.New("use of closed network connection")
 
 var agentAddCmd = &cobra.Command{
 	Use:   "add <keyname> <path-to-private-key>",
@@ -198,13 +198,19 @@ Shredding contract (harmonized with 'locksmith migrate'):
 }
 
 var agentKeygenCmd = &cobra.Command{
-	Use:   "keygen <keyname>",
-	Short: "Generate a hardware non-exportable Apple Secure Enclave P-256 SSH key",
-	Args:  cobra.ExactArgs(1),
+	Use:          "keygen <keyname>",
+	Short:        "Generate a hardware Secure Enclave P-256 (default) or biometric vault Ed25519 SSH key",
+	Args:         cobra.ExactArgs(1),
+	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		keyName := args[0]
 		if !agentKeygenEnclave {
-			return errors.New("only --enclave hardware key generation is supported by 'locksmith agent keygen'")
+			rec, err := agent.GenerateVaultKey(ls, keyName)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Generated biometric vault Ed25519 SSH key '%s' (zero plaintext written to disk).\n%s", rec.Name, rec.PublicKey)
+			return nil
 		}
 		rec, err := agent.GenerateEnclaveKey(keyName, globalBiometricReqs, nil)
 		if err != nil {

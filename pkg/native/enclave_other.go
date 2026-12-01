@@ -8,6 +8,11 @@ import "errors"
 // ErrEnclaveUnsupported indicates hardware Secure Enclave key custody is unavailable on this platform.
 var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported on this platform")
 
+// EnclaveIsAvailable reports false on non-Darwin hosts.
+func EnclaveIsAvailable() bool {
+	return false
+}
+
 // EnclaveGenerateP256 is unsupported on non-Darwin hosts.
 func EnclaveGenerateP256(tag string, requireBiometrics bool) ([]byte, error) {
 	return nil, ErrEnclaveUnsupported

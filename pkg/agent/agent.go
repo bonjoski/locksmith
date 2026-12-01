@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
@@ -233,6 +234,55 @@ func MigrateKey(ls *locksmith.Locksmith, keyPath, name string, passphrase []byte
 		}
 	}
 
+	return &rec, nil
+}
+
+// GenerateVaultKey creates a fresh Ed25519 SSH keypair strictly in RAM, stores the private key
+// directly inside Locksmith's biometric vault (zero disk writes), zeroizes all in-memory secret
+// buffers, and persists only the public key to ~/.locksmith/ssh_keys.json.
+func GenerateVaultKey(ls *locksmith.Locksmith, name string) (*SSHKeyRecord, error) {
+	if ls == nil {
+		return nil, errors.New("locksmith instance is nil")
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || strings.ContainsAny(cleanName, "/\\\x00 \t\r\n") {
+		return nil, fmt.Errorf("invalid SSH key name %q", name)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate Ed25519 keypair: %w", err)
+	}
+	defer slice.ExplicitBzero(priv)
+
+	block, err := ssh.MarshalPrivateKey(priv, cleanName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal Ed25519 private key: %w", err)
+	}
+	defer slice.ExplicitBzero(block.Bytes)
+
+	pemBytes := pem.EncodeToMemory(block)
+	defer slice.ExplicitBzero(pemBytes)
+
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("failed to derive SSH public key: %w", err)
+	}
+
+	secretName := "ssh/" + cleanName
+	forever := time.Now().Add(365 * 24 * time.Hour * 10)
+	if err := ls.SetWithBiometrics(secretName, pemBytes, forever, ls.Options.RequireBiometrics); err != nil {
+		return nil, fmt.Errorf("failed to store Ed25519 key in Locksmith vault: %w", err)
+	}
+
+	rec := SSHKeyRecord{
+		Name:      cleanName,
+		PublicKey: string(ssh.MarshalAuthorizedKey(sshPub)),
+		Enclave:   false,
+	}
+	if err := upsertSSHKeyRecord(rec); err != nil {
+		return nil, err
+	}
 	return &rec, nil
 }
 

@@ -19,8 +19,10 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
+      - name: Build macOS CryptoKit Secure Enclave bridge
+        run: make build-enclave-darwin
       - name: Test
-        run: go test -tags locksmith_admin -v ./...
+        run: go test -tags "locksmith_admin locksmith_enclave" -v ./...
 
   build-windows:
     runs-on: windows-latest

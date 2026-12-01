@@ -25,17 +25,54 @@ GO_VERSION=$(shell go version | awk '{print $$3}' | sed 's/go//')
 GO_MAJOR_MINOR=$(shell echo $(GO_VERSION) | cut -d. -f1-2)
 RECOMMENDED_GO_VERSION=1.26
 
-.PHONY: all build sign clean test lint govulncheck govulncheck-ci gosec gitleaks check fmt tidy vet help updates release-tag open-pr verify-actions-shas check-sandboxed test-sandboxed build-sandboxed argus-scan
+.PHONY: all build build-enclave-darwin build-enclave-darwin-all sign clean test lint govulncheck govulncheck-ci gosec gitleaks check fmt tidy vet help updates release-tag open-pr verify-actions-shas check-sandboxed test-sandboxed build-sandboxed argus-scan
 
 # Default target
 all: build sign
 
+build-enclave-darwin: ## Compile CryptoKit Secure Enclave static bridge for current macOS architecture
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		mkdir -p pkg/native/build; \
+		ARCH=$$(uname -m); \
+		if [ "$$ARCH" = "arm64" ]; then \
+			swiftc -c -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64_raw.o && \
+			ld -r -arch arm64 pkg/native/build/enclave_arm64_raw.o -o pkg/native/build/enclave_arm64.o && \
+			rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64_raw.o && \
+			ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o && \
+			rm -f pkg/native/build/enclave_arm64.o; \
+		else \
+			swiftc -c -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64_raw.o && \
+			ld -r -arch x86_64 pkg/native/build/enclave_amd64_raw.o -o pkg/native/build/enclave_amd64.o && \
+			rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64_raw.o && \
+			ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o && \
+			rm -f pkg/native/build/enclave_amd64.o; \
+		fi; \
+	fi
+
+build-enclave-darwin-all: ## Compile CryptoKit Secure Enclave static bridge for arm64 and amd64
+	@mkdir -p pkg/native/build
+	@swiftc -c -parse-as-library -target arm64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_arm64_raw.o
+	@ld -r -arch arm64 pkg/native/build/enclave_arm64_raw.o -o pkg/native/build/enclave_arm64.o
+	@rm -f pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64_raw.o
+	@ar rcs pkg/native/build/liblocksmith_enclave_arm64.a pkg/native/build/enclave_arm64.o
+	@rm -f pkg/native/build/enclave_arm64.o
+	@swiftc -c -parse-as-library -target x86_64-apple-macos13.0 pkg/native/enclave_darwin.swift -o pkg/native/build/enclave_amd64_raw.o
+	@ld -r -arch x86_64 pkg/native/build/enclave_amd64_raw.o -o pkg/native/build/enclave_amd64.o
+	@rm -f pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64_raw.o
+	@ar rcs pkg/native/build/liblocksmith_enclave_amd64.a pkg/native/build/enclave_amd64.o
+	@rm -f pkg/native/build/enclave_amd64.o
+
 ## Build targets
-build: ## Compile the binary
+build: build-enclave-darwin ## Compile the binary
 	@echo "Building $(BINARY_NAME) v$(VERSION)..."
 	@mkdir -p $(BUILD_DIR)
-	@go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/locksmith
-	@go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith ./cmd/git-credential-locksmith
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/locksmith && \
+		go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith ./cmd/git-credential-locksmith; \
+	else \
+		go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/locksmith && \
+		go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith ./cmd/git-credential-locksmith; \
+	fi
 
 sign: build ## Sign the binary with developer identity and hardened runtime
 	@echo "Signing $(BINARY_NAME) with $(SIGN_ID)..."
@@ -44,17 +81,17 @@ sign: build ## Sign the binary with developer identity and hardened runtime
 	@codesign -dvvv $(BUILD_DIR)/$(BINARY_NAME)
 	@codesign -dvvv $(BUILD_DIR)/git-credential-locksmith
 
-release: ## Build release binaries for multiple architectures
+release: build-enclave-darwin-all ## Build release binaries for multiple architectures
 	@echo "Building release binaries for $(BINARY_NAME) v$(VERSION)..."
 	@mkdir -p $(BUILD_DIR)
 	@echo "Building for darwin/arm64..."
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 ./cmd/locksmith
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith-darwin-arm64 ./cmd/git-credential-locksmith
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/summon-locksmith-darwin-arm64 ./cmd/summon-locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 ./cmd/locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith-darwin-arm64 ./cmd/git-credential-locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/summon-locksmith-darwin-arm64 ./cmd/summon-locksmith
 	@echo "Building for darwin/amd64..."
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ./cmd/locksmith
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith-darwin-amd64 ./cmd/git-credential-locksmith
-	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags locksmith_admin -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/summon-locksmith-darwin-amd64 ./cmd/summon-locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ./cmd/locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/git-credential-locksmith-darwin-amd64 ./cmd/git-credential-locksmith
+	@CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags "locksmith_admin locksmith_enclave" -ldflags "-X main.version=$(VERSION)" -o $(BUILD_DIR)/summon-locksmith-darwin-amd64 ./cmd/summon-locksmith
 	@echo "Building for windows/amd64..."
 	@cd cmd/locksmith && \
 		go run github.com/tc-hib/go-winres@latest init > /dev/null && \
@@ -479,6 +516,7 @@ clean: ## Remove build artifacts
 	@rm -f $(BINARY_NAME)
 	@rm -f summon-locksmith
 	@rm -rf $(BUILD_DIR)
+	@rm -rf pkg/native/build
 
 updates: ## Check for Go module updates
 	@go list -u -m all

@@ -40,6 +40,7 @@ locksmith-notarization-log-*
 temp*
 dist/
 /pkg/native/rsrc_*
+/pkg/native/build/
 /cmd/locksmith/rsrc_*
 /cmd/summon-locksmith/rsrc_*
 

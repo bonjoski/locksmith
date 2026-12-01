@@ -61,9 +61,13 @@ jobs:
         run: |
           make lint
 
+      - name: Build macOS CryptoKit Secure Enclave bridge
+        run: |
+          make build-enclave-darwin
+
       - name: Run unit tests
         run: |
-          go test -v -tags locksmith_admin ./...
+          go test -v -tags "locksmith_admin locksmith_enclave" ./...
 
       - name: Run govulncheck policy guard
         run: |

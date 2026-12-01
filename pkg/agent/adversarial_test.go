@@ -501,3 +501,45 @@ func TestAdversarial_RFC72_HeadlessConcurrencyN8FailFastNoDeadlock(t *testing.T)
 		t.Fatalf("expected all %d headless workers to fail fast on cache miss, got %d", workers, len(errCount))
 	}
 }
+
+func TestAdversarial_RFC72_GenerateVaultKeyZeroDiskTouch(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+
+	mb := &mockAgentBackend{secrets: make(map[string][]byte)}
+	mc := &mockAgentCache{secrets: make(map[string]locksmith.Secret)}
+	ls := locksmith.NewWithCache(mc)
+	ls.Backend = mb
+
+	if _, err := GenerateVaultKey(ls, "../escape"); err == nil {
+		t.Fatal("FAIL-OPEN: path traversal key name was accepted by GenerateVaultKey")
+	}
+
+	rec, err := GenerateVaultKey(ls, "github-ed25519")
+	if err != nil {
+		t.Fatalf("GenerateVaultKey failed: %v", err)
+	}
+	if rec.Enclave || !strings.HasPrefix(rec.PublicKey, "ssh-ed25519 ") {
+		t.Fatalf("unexpected vault key record: %+v", rec)
+	}
+
+	// Verify zero plaintext private key files exist in ~/.ssh
+	if entries, statErr := os.ReadDir(filepath.Join(tmpDir, ".ssh")); statErr == nil && len(entries) > 0 {
+		t.Fatalf("expected zero files in ~/.ssh, found %d", len(entries))
+	}
+
+	// Verify signing succeeds via LocksmithAgent and verifies against the public key
+	pubKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(rec.PublicKey))
+	if err != nil {
+		t.Fatalf("parse pubkey: %v", err)
+	}
+	payload := []byte("ssh-ed25519-vault-handshake")
+	ag := NewLocksmithAgent(ls)
+	sig, err := ag.Sign(pubKey, payload)
+	if err != nil {
+		t.Fatalf("Sign failed: %v", err)
+	}
+	if err := pubKey.Verify(payload, sig); err != nil {
+		t.Fatalf("signature verification failed: %v", err)
+	}
+}

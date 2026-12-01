@@ -1,5 +1,5 @@
-//go:build darwin
-// +build darwin
+//go:build darwin && !locksmith_enclave
+// +build darwin,!locksmith_enclave
 
 package native
 
@@ -11,11 +11,19 @@ package native
 import "C"
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"unsafe"
 )
 
 // ErrEnclaveUnsupported indicates hardware Secure Enclave key custody is unavailable on this platform.
 var ErrEnclaveUnsupported = errors.New("hardware Secure Enclave is not supported on this platform")
+
+// EnclaveIsAvailable reports false for the legacy Data Protection Keychain fallback build
+// (rebuild with -tags locksmith_enclave / `make build` for entitlement-free CryptoKit Secure Enclave custody).
+func EnclaveIsAvailable() bool {
+	return false
+}
 
 // EnclaveGenerateP256 generates a non-exportable NIST P-256 private key inside the
 // Apple Secure Enclave and returns its uncompressed X9.62 public key bytes (0x04 || X || Y).
@@ -27,7 +35,11 @@ func EnclaveGenerateP256(tag string, requireBiometrics bool) ([]byte, error) {
 	defer C.free_enclave_result(res)
 
 	if res.error != nil {
-		return nil, errors.New(C.GoString(res.error))
+		msg := C.GoString(res.error)
+		if strings.Contains(msg, "-34018") {
+			return nil, fmt.Errorf("%s (hint: this binary was built without CryptoKit Secure Enclave support; upgrade via Homebrew/make build with -tags locksmith_enclave, or run 'locksmith agent keygen --enclave=false <name>' for a Touch ID vault Ed25519 key)", msg)
+		}
+		return nil, errors.New(msg)
 	}
 	return C.GoBytes(unsafe.Pointer(res.data), C.int(res.length)), nil
 }
