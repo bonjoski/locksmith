@@ -80,10 +80,7 @@ func (o *OllamaProvider) Complete(ctx context.Context, req Request) (resp *Respo
 		})
 	}
 	for _, m := range req.Messages {
-		messages = append(messages, ollamaMessage{
-			Role:    m.Role,
-			Content: m.Content,
-		})
+		messages = append(messages, ollamaMessage(m))
 	}
 
 	olReq := ollamaChatRequest{

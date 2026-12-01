@@ -294,8 +294,8 @@ func TestIntegrationsDoctorWithAIFlag(t *testing.T) {
 	if !strings.Contains(out, "Detected 1 plaintext token field(s)") {
 		t.Fatalf("expected plaintext finding in output, got: %s", out)
 	}
-	if !strings.Contains(out, "[Shield Protected AI Advisory]") {
-		t.Fatalf("expected Shield AI Advisory in output, got: %s", out)
+	if !strings.Contains(out, "[Local Redacted AI Advisory]") {
+		t.Fatalf("expected Local Redacted AI Advisory in output, got: %s", out)
 	}
 }
 

@@ -184,7 +184,7 @@ func TestAdversarial_HostnameSANMismatch(t *testing.T) {
 	roots.AddCert(rootCA.Certificate)
 
 	// Attempt verification against attacker-controlled host
-	badHosts := []string{"192.168.1.50", "evil.com", "shield.attacker.io", "localhost.evil.com"}
+	badHosts := []string{"192.168.1.50", "evil.com", "proxy.attacker.io", "localhost.evil.com"}
 	for _, badHost := range badHosts {
 		opts := x509.VerifyOptions{
 			DNSName: badHost,
@@ -685,4 +685,3 @@ func TestAdversarial_LCK08_PQCOnlyCAEnforcesNameAndSPIFFEConstraints(t *testing.
 	legitID := assertLCK08SPIFFEDomains(t, pqcOnlyCA)
 	assertLCK08EmptyCAFailsClosed(t, legitID)
 }
-

@@ -30,7 +30,7 @@ var dockerCredCmd = &cobra.Command{
 	Use:     "docker-cred <get|store|erase|list>",
 	GroupID: GroupPlugins,
 	Short:   "[Agent-Safe] Docker credential helper eliminating plaintext ~/.docker/config.json auths",
-	Args:  cobra.ExactArgs(1),
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if ls == nil {
 			return errors.New("locksmith vault is not initialized")
@@ -75,7 +75,9 @@ func loadDockerServerIndex() map[string]string {
 	opts := ls.Options
 	opts.AuditIdentity = "docker:credsStore:list"
 	if data, err := ls.GetWithOptions(dockerServersIndexKey, opts); err == nil && len(data) > 0 {
-		_ = json.Unmarshal(data, &idx)
+		if uErr := json.Unmarshal(data, &idx); uErr != nil {
+			idx = make(map[string]string)
+		}
 	}
 	return idx
 }
@@ -161,7 +163,10 @@ func handleDockerCredErase(r io.Reader) error {
 		return err
 	}
 
-	_ = ls.Delete(dockerSecretKeyForServer(serverURL))
+	if delErr := ls.Delete(dockerSecretKeyForServer(serverURL)); delErr != nil {
+		// Best-effort delete: proceed to prune index even if secret was already absent.
+		_ = delErr
+	}
 	idx := loadDockerServerIndex()
 	if _, exists := idx[serverURL]; exists {
 		delete(idx, serverURL)

@@ -460,7 +460,7 @@ func TestAdversarial_UnknownFlagCalmFixForwardAndCleanHelp(t *testing.T) {
 }
 
 // TestAdversarial_DoctorWorkstationV1JSONContract locks backwards compatibility with downstream
-// callers (such as stoneward assure) that invoke `locksmith doctor --workstation --json` and
+// callers that invoke `locksmith doctor --workstation --json` and
 // unmarshal `"passed"` as a bool alongside `schema_version: "locksmith.workstation_doctor.v1"`,
 // while default `locksmith doctor --json` emits the itemized v2 DoctorReport (`passed` as int).
 func TestAdversarial_DoctorWorkstationV1JSONContract(t *testing.T) {

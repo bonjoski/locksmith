@@ -154,7 +154,7 @@ func ValidateBaseURL(rawURL string, allowLoopback bool, requireHTTPS bool) (stri
 		return "", err
 	}
 	hostname := u.Hostname()
-	if requireHTTPS && u.Scheme != "https" && !(allowLoopback && isLiteralLoopbackHost(hostname)) {
+	if requireHTTPS && u.Scheme != "https" && (!allowLoopback || !isLiteralLoopbackHost(hostname)) {
 		return "", fmt.Errorf("%w: https scheme required for non-loopback upstream", ErrUnsafeUpstreamURL)
 	}
 	if ip, err := netip.ParseAddr(hostname); err == nil {

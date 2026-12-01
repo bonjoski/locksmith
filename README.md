@@ -471,7 +471,7 @@ Locksmith includes a hardware-anchored local Certificate Authority (CA) to secur
 # 1. Initialize Root CA and install into macOS System Trust Store
 locksmith ca init --trust
 
-# 2. Issue a trusted TLS server certificate for local daemons (Shield, Aegisbox)
+# 2. Issue a trusted TLS server certificate for local daemons (Aegisbox, local proxies)
 locksmith ca issue --domain 127.0.0.1 --domain localhost
 
 # 3. Issue a client certificate for agent mutual TLS (mTLS)

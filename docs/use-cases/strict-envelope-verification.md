@@ -2,7 +2,7 @@
 
 > **Mitigated Advisory:** `GHSA-j282-pjg5-j643` (Keystore Digest Stripping & Trailing Garbage Injection)  
 > **Package:** `github.com/bonjoski/locksmith/v2/pkg/crypto`  
-> **Specification:** [`RFC-2026-11-19-42`](https://github.com/bonjoski/spanreed/blob/main/docs/plans/accepted/2026-11-19-mcp-repo-confinement-and-keystore-frame-integrity-rfc.md)
+> **Specification:** `RFC-2026-11-19-42` (MCP Repo Confinement & Keystore Frame Integrity)
 
 ---
 

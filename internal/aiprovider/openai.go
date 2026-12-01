@@ -82,7 +82,7 @@ func (o *OpenAIProvider) buildOpenAIRequest(req Request) (string, string, []byte
 		messages = append(messages, openAIChatMessage{Role: RoleSystem, Content: req.SystemPrompt})
 	}
 	for _, m := range req.Messages {
-		messages = append(messages, openAIChatMessage{Role: m.Role, Content: m.Content})
+		messages = append(messages, openAIChatMessage(m))
 	}
 	bodyBytes, err := json.Marshal(openAIChatRequest{Model: model, Messages: messages, Temperature: req.Temperature})
 	if err != nil {

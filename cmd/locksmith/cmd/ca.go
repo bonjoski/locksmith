@@ -24,29 +24,29 @@ import (
 )
 
 var (
-	caCommonName       string
-	caOrg              string
-	caDays             int
-	caAutoTrust        bool
-	caServerHosts      []string
-	caClientName       string
-	caIsClient         bool
-	caOutCert          string
-	caOutKey           string
-	caUntrust          bool
-	caSpiffeID         string
-	caTTL              time.Duration
-	caExportOutDir     string
-	caExportFormat     string
-	caExportName       string
-	caExportRenew          bool
-	caServeSocket          string
-	caServeTrustDomain     string
-	caServePolicyPath      string
-	caServeRateLimit       float64
-	caServeVsockPort       uint32
-	caAllowUnsealedDiskKeys bool
-	caForceUnconstrained   bool
+	caCommonName              string
+	caOrg                     string
+	caDays                    int
+	caAutoTrust               bool
+	caServerHosts             []string
+	caClientName              string
+	caIsClient                bool
+	caOutCert                 string
+	caOutKey                  string
+	caUntrust                 bool
+	caSpiffeID                string
+	caTTL                     time.Duration
+	caExportOutDir            string
+	caExportFormat            string
+	caExportName              string
+	caExportRenew             bool
+	caServeSocket             string
+	caServeTrustDomain        string
+	caServePolicyPath         string
+	caServeRateLimit          float64
+	caServeVsockPort          uint32
+	caAllowUnsealedDiskKeys   bool
+	caForceUnconstrained      bool
 	caServeBridgeToken        string
 	caServeBridgeTokenFile    string
 	caServeBridgeKeyFile      string
@@ -390,7 +390,7 @@ var caCmd = &cobra.Command{
 	Short:   "[Human-Interactive] Hardware-bound sovereign Certificate Authority (CA) and SPIFFE SVIDs",
 	Long: `Manage the local hardware-bound Certificate Authority (CA) for the Bonjoski security ecosystem.
 Allows creating a sovereign local Root CA anchored in your hardware enclave, issuing trusted
-HTTPS server certificates for local loopback daemons (Shield, Aegisbox), and mutual TLS (mTLS) client certificates.`,
+HTTPS server certificates for local loopback daemons (Aegisbox, local proxies), and mutual TLS (mTLS) client certificates.`,
 }
 
 func validateInitConfig() ([]*net.IPNet, error) {

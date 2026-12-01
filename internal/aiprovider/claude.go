@@ -99,7 +99,7 @@ func (c *ClaudeProvider) buildClaudeRequest(req Request) (string, string, []byte
 			cReq.System = msg.Content
 			continue
 		}
-		cReq.Messages = append(cReq.Messages, claudeMessage{Role: msg.Role, Content: msg.Content})
+		cReq.Messages = append(cReq.Messages, claudeMessage(msg))
 	}
 	bodyBytes, err := json.Marshal(cReq)
 	if err != nil {

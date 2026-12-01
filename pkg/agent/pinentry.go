@@ -85,6 +85,7 @@ func RunPinentryWithIO(r io.Reader, w io.Writer, ls *locksmith.Locksmith) error 
 		case line == "RESET":
 			safeDesc = ""
 			safePrompt = ""
+			_, _ = safeDesc, safePrompt
 			activeKeygrip = ""
 			_, _ = fmt.Fprintln(w, "OK")
 		case strings.HasPrefix(line, "SETKEYINFO ") || line == "SETKEYINFO":

@@ -119,14 +119,18 @@ func RenderError(w io.Writer, err error, opts RenderErrorOptions) int {
 			code = 1
 		}
 		if !ffe.Rendered && w != nil {
-			_ = ffe.Render(w, opts.AsJSON, opts.ShowWhy)
+			if rErr := ffe.Render(w, opts.AsJSON, opts.ShowWhy); rErr != nil {
+				return code
+			}
 		}
 		return code
 	}
 
 	wrapped := wrapAsFixForward(err)
 	if w != nil {
-		_ = wrapped.Render(w, opts.AsJSON, opts.ShowWhy)
+		if rErr := wrapped.Render(w, opts.AsJSON, opts.ShowWhy); rErr != nil {
+			return wrapped.ExitCode
+		}
 	}
 	return wrapped.ExitCode
 }

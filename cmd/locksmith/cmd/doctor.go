@@ -26,7 +26,7 @@ var doctorCmd = &cobra.Command{
 			doctorWorkstation = true
 		}()
 
-		// Backwards-compatible v1 JSON contract for downstream callers (e.g., stoneward assure)
+		// Backwards-compatible v1 JSON contract for downstream callers
 		// invoking `locksmith doctor --workstation --json`, which unmarshal `passed` as a bool.
 		if jsonOutput && cmd.Flags().Changed("workstation") && doctorWorkstation {
 			wsReport, err := locksmith.RunWorkstationDoctor(doctorHomeDir)

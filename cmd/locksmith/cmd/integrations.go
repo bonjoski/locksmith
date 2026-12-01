@@ -80,7 +80,7 @@ var integrationsDoctorCmd = &cobra.Command{
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "- %s\n", note)
 			}
 			if integrationsDoctorAI {
-				_ = runShieldDoctorAdvisory(cmd, summary, findings)
+				_ = runRedactedDoctorAdvisory(cmd, summary, findings)
 			}
 			return nil
 		}
@@ -92,7 +92,7 @@ var integrationsDoctorCmd = &cobra.Command{
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run 'locksmith integrations scrub <integration|all>' to remove these fields.")
 
 		if integrationsDoctorAI {
-			if err := runShieldDoctorAdvisory(cmd, summary, findings); err != nil {
+			if err := runRedactedDoctorAdvisory(cmd, summary, findings); err != nil {
 				return err
 			}
 		}
@@ -100,7 +100,7 @@ var integrationsDoctorCmd = &cobra.Command{
 	},
 }
 
-func runShieldDoctorAdvisory(cmd *cobra.Command, summary []string, findings []locksmith.IntegrationPlaintextFinding) error {
+func runRedactedDoctorAdvisory(cmd *cobra.Command, summary []string, findings []locksmith.IntegrationPlaintextFinding) error {
 	redactEngine := redact.NewEngine(redact.DefaultConfig())
 	var rawPrompt strings.Builder
 	rawPrompt.WriteString("Audit report summary:\n")
@@ -148,7 +148,7 @@ func runShieldDoctorAdvisory(cmd *cobra.Command, summary []string, findings []lo
 		return fmt.Errorf("ai completion failed: %w", err)
 	}
 
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\n[Shield Protected AI Advisory]")
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\n[Local Redacted AI Advisory]")
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), resp.Content)
 	return nil
 }
@@ -287,7 +287,7 @@ func init() {
 	integrationsCmd.AddCommand(integrationsAliasesCmd)
 	integrationsCmd.AddCommand(integrationsMigrateCmd)
 	integrationsDoctorCmd.Flags().StringArrayVar(&integrationsDoctorPaths, "path", nil, "Additional file or directory path to scan (repeatable)")
-	integrationsDoctorCmd.Flags().BoolVar(&integrationsDoctorAI, "ai", false, "Use Shield-protected AI inference to analyze findings and suggest remediation")
+	integrationsDoctorCmd.Flags().BoolVar(&integrationsDoctorAI, "ai", false, "Use local sovereign AI inference to analyze findings and suggest remediation")
 	integrationsAliasesCmd.Flags().StringVar(&integrationsAliasShell, "shell", "auto", "Shell format for alias suggestions: auto|bash|zsh|fish|powershell|cmd")
 }
 

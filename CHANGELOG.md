@@ -174,7 +174,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Ecosystem Interlock & MicroVM Support:**
   - Vsock bridge listener (`--vsock-port`) enabling Aegisbox microVMs to securely consume SPIFFE identities from the host biometric enclave.
   - MicroVM CID attestation and automatic URI derivation (`spiffe://<trust-domain>/vm/cid/<cid>`).
-  - Integration with `shield` reverse proxy SPIFFE client certificate URI SAN access control lists.
+  - Integration with local reverse proxy SPIFFE client certificate URI SAN access control lists.
   - In-guest `aegisbox-spiffe-agent` workload proxy shim.
 
 ### Changed

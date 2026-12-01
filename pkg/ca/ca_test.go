@@ -55,7 +55,7 @@ func TestIssueServerCertAndVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hosts := []string{"127.0.0.1", "localhost", "shield.local"}
+	hosts := []string{"127.0.0.1", "localhost", "proxy.local"}
 	certPEM, keyPEM, err := rootCA.IssueServerCert(hosts, 30)
 	if err != nil {
 		t.Fatalf("IssueServerCert failed: %v", err)
@@ -73,7 +73,7 @@ func TestIssueServerCertAndVerification(t *testing.T) {
 	}
 
 	// Check SANs
-	if len(serverCert.DNSNames) != 2 || serverCert.DNSNames[0] != "localhost" || serverCert.DNSNames[1] != "shield.local" {
+	if len(serverCert.DNSNames) != 2 || serverCert.DNSNames[0] != "localhost" || serverCert.DNSNames[1] != "proxy.local" {
 		t.Errorf("unexpected DNSNames: %v", serverCert.DNSNames)
 	}
 	if len(serverCert.IPAddresses) != 1 || serverCert.IPAddresses[0].String() != "127.0.0.1" {
@@ -269,5 +269,3 @@ func TestParanoidCAIntegration(t *testing.T) {
 		t.Error("expected LoadCA to reject corrupted certificate")
 	}
 }
-
-
