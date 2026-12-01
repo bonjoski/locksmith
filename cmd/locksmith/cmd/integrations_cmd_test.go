@@ -274,13 +274,17 @@ func TestIntegrationsDoctorWithCustomPathFlag(t *testing.T) {
 }
 
 func TestIntegrationsDoctorWithAIFlag(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
 	outBuf, _ := setupTest()
 	defer func() {
 		integrationsDoctorAI = false
 		integrationsDoctorPaths = nil
 	}()
 
-	customFile := filepath.Join(t.TempDir(), "ai.env")
+	customFile := filepath.Join(tmpHome, "ai.env")
 	if err := os.WriteFile(customFile, []byte("OPENAI_API_KEY=sk-test-secret-key-1234567890abcdef\n"), 0600); err != nil {
 		t.Fatalf("failed to write custom path file: %v", err)
 	}
@@ -300,6 +304,10 @@ func TestIntegrationsDoctorWithAIFlag(t *testing.T) {
 }
 
 func TestAdversarial_IntegrationsDoctorAIZeroSecretLeakage(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
 	outBuf, _ := setupTest()
 	defer func() {
 		integrationsDoctorAI = false

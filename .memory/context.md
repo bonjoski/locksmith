@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- feat(config,native): add configurable cache/biometric reuse TTLs and skip Touch ID on missing keys (v3.5.3)
 - docs(memory): remove private module reference from .memory/context.md
 - chore(lint): resolve 10 golangci-lint findings across docker_cred, ux, pinentry, and aiprovider
 - fix(build): emit Swift enclave bridge via swiftc -S + clang -c to avoid __LLVM section on CI (v3.5.2)
 - fix(native,agent): use entitlement-free CryptoKit Secure Enclave bridge and support vault Ed25519 keygen (v3.5.1)
-- feat(cli,doctor): ship UB-CLI-v2 ergonomics, itemized doctor, migrate dry-run & lease TTL probes (v3.5.0)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

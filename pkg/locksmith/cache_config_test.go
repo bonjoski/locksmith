@@ -75,6 +75,7 @@ func (c *cacheConfigMockCache) IsExpired(key string, _ time.Duration) bool {
 func TestCacheConfigDefaultsAndCustomYAML(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 
 	// 1. Defaults when config.yml does not exist
 	defCfg, err := LoadConfig()

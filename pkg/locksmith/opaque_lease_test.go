@@ -109,10 +109,13 @@ func assertRedeemDenied(t *testing.T, sockPath, leaseID, sessionID string, pid i
 
 func assertCrossUIDRedeemDenied(t *testing.T, lm *LeaseManager, leaseID, sessionID string, pid int, startTime int64) {
 	t.Helper()
+	lm.mu.RLock()
+	mintedUID := lm.opaqueLeases[leaseID].peerUID
+	lm.mu.RUnlock()
 	uidResp, err := lm.RedeemOpaqueLease(&protocol.RedeemOpaqueLeaseRequest{
 		Version: protocol.ProtocolVersion, Action: protocol.ActionRedeemOpaqueLease,
 		LeaseID: leaseID, SessionID: sessionID, ClientPID: pid, ProcessStartTime: startTime,
-	}, &protocol.PeerCredentials{PID: pid, UID: uint32(os.Getuid()) + 1, StartTime: startTime})
+	}, &protocol.PeerCredentials{PID: pid, UID: mintedUID + 1, StartTime: startTime})
 	if err != nil || uidResp.Status != protocol.StatusDenied || uidResp.SecretB64 != "" {
 		t.Fatalf("CRITICAL: cross-UID hijack succeeded! resp=%+v err=%v", uidResp, err)
 	}
