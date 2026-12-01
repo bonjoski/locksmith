@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
-- test(ci): isolate HOME/USERPROFILE and fix Windows cross-UID assertion for Linux/Windows CI
-- feat(config,native): add configurable cache/biometric reuse TTLs and skip Touch ID on missing keys (v3.5.3)
-- docs(memory): remove private module reference from .memory/context.md
-- chore(lint): resolve 10 golangci-lint findings across docker_cred, ux, pinentry, and aiprovider
-- fix(build): emit Swift enclave bridge via swiftc -S + clang -c to avoid __LLVM section on CI (v3.5.2)
+- Merge pull request #126 from bonjoski/dependabot/go_modules/golang.org/x/crypto-0.59.0
+- deps(deps): bump golang.org/x/crypto from 0.58.0 to 0.59.0
+- Merge pull request #127 from bonjoski/dependabot/go_modules/golang.org/x/sync-0.25.0
+- Merge pull request #132 from bonjoski/dependabot/cargo/desktop/src-tauri/cc-1.11.3
+- deps(deps): bump golang.org/x/sync from 0.24.0 to 0.25.0
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

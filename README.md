@@ -689,3 +689,17 @@ This repository is optimized for AI-assisted development.
 - **Guidelines**: See [.memory/guidelines.md](.memory/guidelines.md).
 - **Architecture**: See [.memory/architecture.md](.memory/architecture.md) for Mermaid diagrams and data flow.
 - **Tech Stack**: Details on libraries and platform bridges in [.memory/tech-stack.md](.memory/tech-stack.md).
+
+---
+
+## Policy Manifest (`PPMS v1`) & Delegated Validation (`EPVP v1`)
+
+Inspect `locksmith`'s canonical JSON policy manifest ([`policy.manifest.json`](policy.manifest.json)) or validate policy blocks fail-closed over `stdin` (zero `argv` secret leakage, zero interactive prompts):
+
+```bash
+# Emit canonical PPMS v1 policy manifest JSON
+locksmith policy manifest
+
+# Validate an EPVP v1 policy envelope via stdin (exits 0 if valid, 1 if invalid)
+echo '{"protocol_version":"1.0","tool":"locksmith","policy":{"biometric_required":true,"max_lease_duration_minutes":15}}' | locksmith policy validate --stdin
+```

@@ -36,8 +36,12 @@ func shouldSkipVaultInit(cmd *cobra.Command) bool {
 		return false
 	}
 	switch cmd.Name() {
-	case "doctor", "version", "help", "completion":
+	case "doctor", "version", "help", "completion", "policy":
 		return true
+	case "manifest", "validate":
+		if cmd.Parent() != nil && cmd.Parent().Name() == "policy" {
+			return true
+		}
 	case "status", "health", "stop", "gc":
 		if cmd.Parent() != nil && cmd.Parent().Name() == "daemon" {
 			return true

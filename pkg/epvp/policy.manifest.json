@@ -1,0 +1,155 @@
+{
+  "$schema": "https://bonjoski.dev/schemas/ppms-v1.json",
+  "manifest_version": "1.0",
+  "epvp_version": "1.0",
+  "tool": "locksmith",
+  "display_name": "Locksmith Hardware Biometric Secrets Vault",
+  "version": "3.5.4",
+  "description": "Biometric hardware-backed secrets vault, short-lived opaque credential leases, SSH agent, and local SPIFFE CA.",
+  "category": "identity_and_secrets",
+  "documentation_url": "https://github.com/bonjoski/locksmith/blob/main/README.md",
+  "schema": {
+    "type": "object",
+    "required": ["biometric_required", "max_lease_duration_minutes"],
+    "additionalProperties": false,
+    "properties": {
+      "biometric_required": {
+        "type": "boolean",
+        "default": true,
+        "description": "Require Touch ID / hardware biometric verification for vault access",
+        "merge_strategy": "fail_closed_or",
+        "ui": { "widget": "checkbox", "label": "Require Biometrics" }
+      },
+      "biometric_amortization_seconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3600,
+        "default": 300,
+        "description": "Session amortization window for biometric prompts under parallel subagents",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Biometric Amortization (s)" }
+      },
+      "max_lease_duration_minutes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 240,
+        "default": 15,
+        "description": "Maximum opaque credential lease TTL in minutes",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Max Lease Duration (min)" }
+      },
+      "dpop_proof_enforced": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enforce Ed25519 DPoP proof-of-possession on lease redemption",
+        "merge_strategy": "fail_closed_or",
+        "ui": { "widget": "checkbox", "label": "Enforce DPoP Proof" }
+      },
+      "in_memory_slicing_enabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Keep leased secret material in zeroized memory slices without disk writes",
+        "merge_strategy": "fail_closed_or",
+        "ui": { "widget": "checkbox", "label": "In-Memory Slicing" }
+      },
+      "cert_issuance_enabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Allow short-lived local TLS/SVID certificate issuance",
+        "merge_strategy": "fail_closed_and",
+        "ui": { "widget": "checkbox", "label": "Enable Cert Issuance" }
+      },
+      "allowed_cert_domains": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["*.bonjo.dev", "localhost", "127.0.0.1", "*.internal"],
+        "description": "Permitted DNS/IP SAN domains for issued certificates",
+        "merge_strategy": "intersection",
+        "ui": { "widget": "tag_list", "label": "Allowed Cert Domains" }
+      },
+      "max_cert_ttl_hours": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 168,
+        "default": 24,
+        "description": "Maximum certificate validity duration in hours",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Max Cert TTL (hours)" }
+      },
+      "allowed_key_algorithms": {
+        "type": "array",
+        "items": { "type": "string", "enum": ["Ed25519", "ECDSA_P256", "ECDSA_P384"] },
+        "default": ["Ed25519", "ECDSA_P256", "ECDSA_P384"],
+        "description": "Permitted cryptographic key algorithms",
+        "merge_strategy": "intersection",
+        "ui": { "widget": "tag_list", "label": "Allowed Key Algorithms" }
+      },
+      "spiffe_authority_domain": {
+        "type": "string",
+        "default": "bonjo.dev",
+        "description": "Local SPIFFE trust domain",
+        "merge_strategy": "override",
+        "ui": { "widget": "text", "label": "SPIFFE Trust Domain" }
+      },
+      "allowed_spiffe_id_patterns": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["spiffe://bonjo.dev/agent/*", "spiffe://bonjo.dev/workload/*"],
+        "description": "Allowed SPIFFE workload identity patterns",
+        "merge_strategy": "intersection",
+        "ui": { "widget": "tag_list", "label": "Allowed SPIFFE IDs" }
+      },
+      "max_burst_svids_per_sec": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 256,
+        "default": 32,
+        "description": "Rate limit ceiling for burst SVID minting per second",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Max Burst SVIDs/sec" }
+      },
+      "mcp_enabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable Locksmith MCP server tool surface",
+        "merge_strategy": "fail_closed_and",
+        "ui": { "widget": "checkbox", "label": "MCP Enabled" }
+      },
+      "allowed_mcp_tools": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["get_secret", "list_secrets"],
+        "description": "Permitted Locksmith MCP tools",
+        "merge_strategy": "intersection",
+        "ui": { "widget": "tag_list", "label": "Allowed MCP Tools" }
+      },
+      "disallowed_secret_prefixes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["ROOT_", "PROD_MASTER_"],
+        "description": "Secret key name prefixes unconditionally blocked from agent leasing",
+        "merge_strategy": "union",
+        "ui": { "widget": "tag_list", "label": "Disallowed Secret Prefixes" }
+      }
+    }
+  },
+  "defaults": {
+    "baseline": {
+      "biometric_required": true,
+      "biometric_amortization_seconds": 300,
+      "max_lease_duration_minutes": 15,
+      "dpop_proof_enforced": true,
+      "in_memory_slicing_enabled": true,
+      "cert_issuance_enabled": true,
+      "allowed_cert_domains": ["*.bonjo.dev", "localhost", "127.0.0.1", "*.internal"],
+      "max_cert_ttl_hours": 24,
+      "allowed_key_algorithms": ["Ed25519", "ECDSA_P256", "ECDSA_P384"],
+      "spiffe_authority_domain": "bonjo.dev",
+      "allowed_spiffe_id_patterns": ["spiffe://bonjo.dev/agent/*", "spiffe://bonjo.dev/workload/*"],
+      "max_burst_svids_per_sec": 32,
+      "mcp_enabled": true,
+      "allowed_mcp_tools": ["get_secret", "list_secrets"],
+      "disallowed_secret_prefixes": ["ROOT_", "PROD_MASTER_"]
+    }
+  }
+}

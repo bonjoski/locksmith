@@ -46,6 +46,7 @@
 - `locksmith cockpit [-d]`: [Human-Interactive] Launch the Locksmith Cockpit desktop application.
 - `locksmith doctor [--json] [--home <dir>]`: [Agent-Safe] Itemized read-only audit of workstation credential hygiene (SSH, cloud, package, MCP, shell history) plus hardware enclave, macOS `keychain-access-groups` entitlements, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, zero Touch ID prompts).
 - `locksmith integrations <aliases|doctor|migrate|scrub>`: [Human-Interactive] Scan, migrate, and scrub plaintext tokens in CLI integration configs.
+- `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts).
 - `locksmith version [--json]`: [Agent-Safe] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).
 
 ## Key Sockets, Wire Actions & Docs
