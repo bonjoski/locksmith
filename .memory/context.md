@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- Merge pull request #133 from bonjoski/dependabot/cargo/desktop/src-tauri/cargo-1cadb97a2a
+- deps(deps): bump cookie
+- feat(policy): add PPMS v1 policy manifest and EPVP v1 stdin validator (v3.5.4)
 - Merge pull request #126 from bonjoski/dependabot/go_modules/golang.org/x/crypto-0.59.0
 - deps(deps): bump golang.org/x/crypto from 0.58.0 to 0.59.0
-- Merge pull request #127 from bonjoski/dependabot/go_modules/golang.org/x/sync-0.25.0
-- Merge pull request #132 from bonjoski/dependabot/cargo/desktop/src-tauri/cc-1.11.3
-- deps(deps): bump golang.org/x/sync from 0.24.0 to 0.25.0
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.
