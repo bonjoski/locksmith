@@ -1,4 +1,4 @@
-# Locksmith (v3.5.0)
+# Locksmith (v3.5.5)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
@@ -10,7 +10,7 @@
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
 - UB-CLI-v2 Global Ergonomics: Persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` (deterministic exit `82` with live fix-forward hints) across all commands.
 
-## CLI Reference (Grouped — v3.5.0)
+## CLI Reference (Grouped — v3.5.5)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
@@ -24,6 +24,7 @@
 - `locksmith run [--env-file <path>] [--slice [key]] [--] <cmd>`: [Human-Interactive] Execute a command with env-var secrets (or FD-3 with `--slice`).
 - `locksmith exec <integration> [--] [args...]`: [Human-Interactive] Run a configured integration (`gh`, `glab`, custom) with env-var secrets.
 - `locksmith env`: [Human-Interactive] Export configured `shell.env` secrets as shell environment variables (`eval "$(locksmith env)"`).
+- `locksmith docker-build --secret <id>=<vault-key> [--buildx] [--allow-remote-daemon] -- [docker args...]`: [Human-Interactive] Run Docker BuildKit with ephemeral `--mount=type=secret` injection (zero disk residue, default-deny caller `--secret`/`--ssh`/`--builder`/`-H`/`--config`, pins local daemon/builder by default, zero `--build-arg` smuggling).
 
 ### 3. Workstation Plugins
 - `locksmith agent <start|add|migrate|keygen>`: [Agent-Safe] Peer-attested `0600` SSH/GPG agent, Secure Enclave P-256 keygen, and verified key migration (`--shred` / `--keep-source`).
