@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- feat(buildkit): add zero-disk `locksmith docker-build` ephemeral BuildKit secret injection (v3.5.5)
 - ci(dependabot): group github/codeql-action/* updates for atomic version parity
 - Merge pull request #133 from bonjoski/dependabot/cargo/desktop/src-tauri/cargo-1cadb97a2a
 - deps(deps): bump cookie
 - feat(policy): add PPMS v1 policy manifest and EPVP v1 stdin validator (v3.5.4)
-- Merge pull request #126 from bonjoski/dependabot/go_modules/golang.org/x/crypto-0.59.0
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

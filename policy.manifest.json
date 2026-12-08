@@ -4,7 +4,7 @@
   "epvp_version": "1.0",
   "tool": "locksmith",
   "display_name": "Locksmith Hardware Biometric Secrets Vault",
-  "version": "3.5.5",
+  "version": "3.5.6",
   "description": "Biometric hardware-backed secrets vault, short-lived opaque credential leases, SSH agent, and local SPIFFE CA.",
   "category": "identity_and_secrets",
   "documentation_url": "https://github.com/bonjoski/locksmith/blob/main/README.md",

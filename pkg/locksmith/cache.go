@@ -240,7 +240,14 @@ func (c *DiskCache) encrypt(data []byte) ([]byte, error) {
 }
 
 func (c *DiskCache) encryptWithKey(data []byte, key []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
+	if len(key) != 32 {
+		return nil, fmt.Errorf("cache key must be 32 bytes for AES-256-GCM, got %d", len(key))
+	}
+	encKey32 := make([]byte, 32)
+	copy(encKey32, key)
+	defer clear(encKey32)
+
+	block, err := aes.NewCipher(encKey32)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +270,14 @@ func (c *DiskCache) decrypt(data []byte) ([]byte, error) {
 }
 
 func (c *DiskCache) decryptWithKey(data []byte, key []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
+	if len(key) != 32 {
+		return nil, fmt.Errorf("cache key must be 32 bytes for AES-256-GCM, got %d", len(key))
+	}
+	decKey32 := make([]byte, 32)
+	copy(decKey32, key)
+	defer clear(decKey32)
+
+	block, err := aes.NewCipher(decKey32)
 	if err != nil {
 		return nil, err
 	}

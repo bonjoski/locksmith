@@ -14,16 +14,21 @@ import (
 )
 
 func TestCheckECPublicKey_Valid(t *testing.T) {
-	curves := []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()}
-	for _, c := range curves {
-		priv, err := ecdsa.GenerateKey(c, rand.Reader)
+	check := func(name string, priv *ecdsa.PrivateKey, err error) {
+		t.Helper()
 		if err != nil {
-			t.Fatalf("failed generating key for %s: %v", c.Params().Name, err)
+			t.Fatalf("failed generating key for %s: %v", name, err)
 		}
 		if err := CheckECPublicKey(&priv.PublicKey); err != nil {
-			t.Errorf("expected valid public key for %s, got error: %v", c.Params().Name, err)
+			t.Errorf("expected valid public key for %s, got error: %v", name, err)
 		}
 	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check("P-256", p256, err)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	check("P-384", p384, err)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	check("P-521", p521, err)
 }
 
 func TestCheckECPublicKey_Invalid(t *testing.T) {

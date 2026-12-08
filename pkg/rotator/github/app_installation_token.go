@@ -317,6 +317,9 @@ func parseRSAPrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 	if !ok {
 		return nil, fmt.Errorf("private key is not rsa")
 	}
+	if rsaKey.N == nil || rsaKey.N.BitLen() < 2048 {
+		return nil, fmt.Errorf("rsa private key must be at least 2048 bits")
+	}
 
 	return rsaKey, nil
 }
