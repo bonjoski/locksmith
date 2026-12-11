@@ -65,13 +65,13 @@ When importing as a Go module, your build profile determines which compile-time 
 
 ### macOS Prerequisites
 - macOS 13+ (Apple Silicon or T2 Intel) with Touch ID or Apple Watch support.
-- Go 1.27.4.4+ (when building from source).
+- Go 1.27.5.4+ (when building from source).
 - Xcode Command Line Tools (`xcode-select --install`).
 - An Apple Developer ID is recommended for persistent Keychain/Secure Enclave `keychain-access-groups` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development.
 
 ### Windows Prerequisites
 - Windows 10/11 with Windows Hello support.
-- Go 1.27.4.
+- Go 1.27.5.
 
 ### Build from Source
 ```bash

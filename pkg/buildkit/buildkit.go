@@ -428,7 +428,10 @@ func startAndWaitDocker(ctx context.Context, opts Options, dockerBin string, arg
 	go func() {
 		defer close(doneCh)
 		for sig := range sigCh {
-			_ = terminateDockerProcess(cmd.Process, sig)
+			if sigErr := terminateDockerProcess(cmd.Process, sig); sigErr != nil {
+				// Best-effort signal forwarding; child may already have exited.
+				_ = sigErr
+			}
 		}
 	}()
 

@@ -128,7 +128,10 @@ func handleDockerCredStore(r io.Reader) error {
 		return fmt.Errorf("docker-cred store: failed to persist credential: %w", err)
 	}
 	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
-		_ = ls.Delete(legacyKey)
+		if delErr := ls.Delete(legacyKey); delErr != nil {
+			// Best-effort cleanup of legacy key after storing canonical key.
+			_ = delErr
+		}
 	}
 
 	idx := loadDockerServerIndex()
@@ -161,7 +164,10 @@ func handleDockerCredGet(r io.Reader, w io.Writer) error {
 				defer slice.ExplicitBzero(migCopy)
 				forever := time.Now().Add(365 * 24 * time.Hour * 10)
 				if migErr := ls.SetWithBiometrics(primaryKey, migCopy, forever, globalBiometricReqs); migErr == nil {
-					_ = ls.Delete(legacyKey)
+					if delErr := ls.Delete(legacyKey); delErr != nil {
+						// Best-effort cleanup of legacy key after migrating to canonical key.
+						_ = delErr
+					}
 				}
 			}
 		}
@@ -196,7 +202,10 @@ func handleDockerCredErase(r io.Reader) error {
 		_ = delErr
 	}
 	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
-		_ = ls.Delete(legacyKey)
+		if delErr := ls.Delete(legacyKey); delErr != nil {
+			// Best-effort cleanup of legacy key during erase.
+			_ = delErr
+		}
 	}
 	idx := loadDockerServerIndex()
 	if _, exists := idx[serverURL]; exists {

@@ -8,8 +8,8 @@ import (
 )
 
 func TestVersionConstantAndProvenance(t *testing.T) {
-	if Version != "3.6.0" {
-		t.Fatalf("expected Version 3.6.0, got %q", Version)
+	if Version != "3.6.1" {
+		t.Fatalf("expected Version 3.6.1, got %q", Version)
 	}
 	info := GetVersionInfo("")
 	if info.Version != Version {
