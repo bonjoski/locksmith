@@ -14,7 +14,7 @@ Legacy repositories routinely accumulate unencrypted `.env` or `.env.local` file
 
 ## 2. When to Use This
 
-Use **`locksmith migrate .env --dry-run`** followed by **`locksmith migrate .env`** when onboarding an existing repository or eliminating plaintext `.env` files. Locksmith validates the file inside `os.OpenRoot` (blocking symlinks, binary files, and `>1MB` DoS payloads), previews key names and planned `.gitignore` rules without printing values, writes all secrets in a single amortized keychain session, verifies read-back existence (`store.Exists`) before shredding, and hardens `.gitignore` while preserving `.env.example`.
+Use **`locksmith migrate .env --dry-run`** followed by **`locksmith migrate .env`** when onboarding an existing repository or eliminating plaintext `.env` files. Locksmith validates the file inside `os.OpenRoot` (blocking symlinks, binary files, and `>1MB` DoS payloads), previews key names and planned `.gitignore` rules without printing values, writes all secrets in a single amortized keychain session, verifies exact read-back value equality in the vault, hardens `.gitignore` while preserving `.env.example`, and retains `.env` by default (`--shred=false`) until you opt in with `--shred`.
 
 ---
 
@@ -23,19 +23,19 @@ Use **`locksmith migrate .env --dry-run`** followed by **`locksmith migrate .env
 ```mermaid
 flowchart TD
     Env[".env (Plaintext KEY=VALUE)"] --> DryRun["1. locksmith migrate .env --dry-run [--json]<br/>(0 writes, 0 values printed, key names + byte lengths only)"]
-    DryRun --> Migrate["2. locksmith migrate .env [--keep-source]"]
+    DryRun --> Migrate["2. locksmith migrate .env [--shred]"]
     Migrate --> OpenRoot["os.OpenRoot + Lstat Guard<br/>(rejects symlinks, binary, >1MB)"]
     OpenRoot --> Enclave["Single-Session Batch Write<br/>project/<repo>/<KEY> + ExplicitBzero"]
-    Enclave --> Verify["Read-Back Verification Gate<br/>(store.Exists before any delete)"]
+    Enclave --> Verify["Read-Back Value-Equality Gate<br/>(constant-time compare before any delete)"]
     Verify --> Gitignore["Harden .gitignore<br/>(.env, .env.*, !.env.example)"]
-    Verify --> Shred["Zero-Overwrite + fsync + Unlink<br/>(unless --keep-source or --shred=false)"]
+    Verify --> Shred["Opt-In Zero-Overwrite + fsync + Unlink<br/>(only when --shred is passed without --keep-source)"]
 ```
 
 ---
 
 ## 4. Prerequisites
 
-1. **Locksmith:** Version `v3.5.0+` installed via `brew install bonjoski/locksmith/locksmith`.
+1. **Locksmith:** Version `v3.6.2+` installed via `brew install bonjoski/tap/locksmith` (legacy mirror: `bonjoski/locksmith`).
 2. **Target Project:** Repository root containing `.env` (or a named root-level env file such as `.env.local`).
 
 ---
@@ -63,12 +63,13 @@ Expected output:
 
 ### Step 2: Execute Migration (With Read-Back Verification & Unified Shredding Contract)
 ```bash
-# Default: import, verify read-back in vault, harden .gitignore, then zero-overwrite & unlink .env
+# Default (safe): import, verify read-back value equality, harden .gitignore, and retain .env until verified
 locksmith migrate .env
 
-# Or retain the source file until you verify your dev server:
-locksmith migrate .env --keep-source
-# (equivalent to --shred=false; harmonized with 'locksmith agent migrate --shred|--keep-source')
+# Verify stored keys, then opt in to zero-overwrite & unlink .env after direct backend read-back:
+locksmith list --details
+locksmith migrate .env --shred
+# (harmonized with 'locksmith agent migrate --shred|--keep-source'; --keep-source always overrides --shred)
 ```
 
 ### Step 3: Check Active Lease TTL & Daemon Health (Headless / SSH / Multi-Agent Safe)
@@ -97,7 +98,7 @@ locksmith run -- npm start
 
 ## 6. Verification & Expected Output
 
-Verify that `.env` was safely removed (unless `--keep-source` was set), `.env.example` was preserved, and your workstation passes `doctor`:
+Verify that `.env` was safely retained (or removed if `--shred` was passed), `.env.example` was preserved, and your workstation passes `doctor`:
 
 ```bash
 ls -la .env*
@@ -110,7 +111,7 @@ locksmith doctor
 ## 7. Security Invariants & Blast Radius
 
 - **Zero Secret Disclosure:** Neither `--dry-run`, `--dry-run --json`, parse errors, nor `step-up --status` ever print or serialize raw `.env` values. All temporary parse buffers are scrubbed with `slice.ExplicitBzero`.
-- **Read-Back Verification Gate:** Locksmith verifies every migrated key via `store.Exists` before touching `.gitignore` or shredding `.env`. If read-back fails, `.env` is left completely untouched.
+- **Read-Back Verification Gate:** Locksmith verifies every migrated key via constant-time read-back value equality before touching `.gitignore` or shredding `.env` (bypassing cache to read directly from the backend when `--shred` is requested). If read-back fails, `.env` is left completely untouched.
 - **Symlink & Traversal Immunity:** Both `--dry-run` and live migration operate exclusively inside `os.OpenRoot(workspaceRoot)` with `Lstat` checks, rejecting symlinks (`.env -> ~/.ssh/id_rsa`) and path escapes (`../.env`) fail-closed.
 - **Headless Exit-82 Contract:** In `--non-interactive` mode without an active lease, `migrate` fails fast with exit `82` and directs you to `locksmith step-up` or MCP `locksmith_checkout_lease` (never blocking on interactive Touch ID modals).
 

@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- fix(migrate,doctor): default migrate --shred=false with value verification & doctor --strict (v3.6.1)
+- Merge pull request #143 from bonjoski/fix/ci-golangci-lint-errcheck
+- fix(ci): bump Go toolchain to 1.27.5 to resolve stdlib govulncheck CVEs
+- fix(lint): satisfy golangci-lint errcheck check-blank in docker_cred & buildkit (v3.6.1)
 - Merge pull request #142 from bonjoski/feat/sbom-release-pipeline
-- ci(release): pre-stage verified CycloneDX SBOM for immutable release
-- feat(cnsa2): upgrade CA, SVID, DSSE, StepUp, Composite SE+PQC, and sovereign digests to ML-DSA-87 and SHA-512 (v3.6.0)
-- fix(crypto): enforce >=2048-bit RSA guard in GitHub App rotator and 32-byte AES-256 cache keys (v3.5.6)
-- feat(buildkit): add zero-disk `locksmith docker-build` ephemeral BuildKit secret injection (v3.5.5)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

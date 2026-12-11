@@ -21,19 +21,19 @@ var (
 var migrateCmd = &cobra.Command{
 	Use:     "migrate [env-file]",
 	GroupID: GroupCoreSecrets,
-	Short:   "[Human-Interactive] Import plaintext .env into keychain, harden .gitignore, and shred .env",
+	Short:   "[Human-Interactive] Import plaintext .env into keychain, harden .gitignore, and optionally shred .env",
 	Long: `One-command migration from a workspace plaintext .env file into Touch ID / TPM keychain storage.
 
 Security & shredding contract (harmonized with 'locksmith agent migrate'):
   • Preview first with --dry-run [--json] (zero keychain writes, zero disk edits, zero secret values printed).
-  • Opens .env strictly via os.OpenRoot(workspaceRoot) + Lstat (rejects symlinks fail-closed).
-  • Enforces a strict 1MB cap and rejects binary files.
-  • Never logs secret values; zeroizes all in-memory buffers via slice.ExplicitBzero.
+  • Confines reads to regular files inside the active workspace (rejects symlinks, >1MB files, and binaries fail-closed).
+  • Never logs secret values; zeroizes all in-memory buffers immediately after import.
   • Single-session amortized batch write under namespace project/<repo>/<KEY>.
-  • Enforces read-back verification (store.Exists) before any source file shred.
+  • Enforces exact read-back value-equality verification before any source file shred.
   • Appends .env, .env.*, and !.env.example to .gitignore.
-  • Zero-overwrites, syncs, and unlinks .env when --shred=true (default); pass --keep-source or --shred=false to retain .env.`,
-	Example: "  locksmith migrate .env --dry-run\n  locksmith migrate .env --dry-run --json\n  locksmith migrate .env\n  locksmith migrate .env --project my-app --why\n  locksmith migrate .env --json --keep-source",
+  • Default: retains .env on disk (--shred=false) so you can verify with 'locksmith list --details' or 'locksmith env'.
+  • Pass --shred to zero-overwrite, sync, and unlink .env after verification (--keep-source always overrides --shred).`,
+	Example: "  locksmith migrate .env --dry-run\n  locksmith migrate .env --dry-run --json\n  locksmith migrate .env\n  locksmith migrate .env --shred --project my-app --why\n  locksmith list --details && locksmith env",
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer resetMigrateFlags(cmd)
@@ -63,8 +63,10 @@ Security & shredding contract (harmonized with 'locksmith agent migrate'):
 			ttl = parsed
 		}
 
-		// Harmonized shredding contract: --keep-source always wins fail-safely over --shred.
-		keepSource := migrateKeepSource || !migrateShred
+		// Harmonized shredding contract: non-destructive by default; --keep-source always wins fail-safely over --shred.
+		explicitShred := cmd.Flags().Changed("shred") && migrateShred && !migrateKeepSource
+		shredSource := migrateShred && !migrateKeepSource
+		keepSource := !shredSource
 
 		var store migrate.BatchStore
 		if !migrateDryRun {
@@ -82,7 +84,9 @@ Security & shredding contract (harmonized with 'locksmith agent migrate'):
 			WorkspaceRoot:     migrateDir,
 			EnvFile:           envPath,
 			ProjectName:       migrateProject,
+			ShredSource:       shredSource,
 			KeepSource:        keepSource,
+			ExplicitShred:     explicitShred,
 			DryRun:            migrateDryRun,
 			NonInteractive:    nonInteractive,
 			HasAmbientSession: migrate.HasAmbientSessionTicket(),
@@ -111,14 +115,14 @@ func resetMigrateFlags(cmd *cobra.Command) {
 	migrateProject = ""
 	migrateDir = "."
 	migrateKeepSource = false
-	migrateShred = true
+	migrateShred = false
 	migrateDryRun = false
 	migrateExpiresIn = ""
 	defaults := [][2]string{
 		{"project", ""},
 		{"dir", "."},
 		{"keep-source", "false"},
-		{"shred", "true"},
+		{"shred", "false"},
 		{"dry-run", "false"},
 		{"expires-in", ""},
 	}
@@ -137,7 +141,7 @@ func init() {
 	migrateCmd.Flags().StringVar(&migrateProject, "project", "", "Project namespace under project/<name>/<KEY> (defaults to workspace directory name)")
 	migrateCmd.Flags().StringVar(&migrateDir, "dir", ".", "Workspace root directory containing the .env file")
 	migrateCmd.Flags().BoolVar(&migrateDryRun, "dry-run", false, "Preview parsed key names, target paths, and .gitignore changes without writing or shredding (never prints values)")
-	migrateCmd.Flags().BoolVar(&migrateShred, "shred", true, "Zero-overwrite and unlink plaintext .env after read-back vault verification (set --shred=false or --keep-source to retain)")
-	migrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", false, "Keep plaintext .env on disk instead of securely shredding it (takes precedence over --shred)")
+	migrateCmd.Flags().BoolVar(&migrateShred, "shred", false, "Zero-overwrite and unlink plaintext .env after read-back value-equality verification (default false; opt-in)")
+	migrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", false, "Explicitly keep plaintext .env on disk (always takes precedence over --shred)")
 	migrateCmd.Flags().StringVar(&migrateExpiresIn, "expires-in", "", "Expiration duration for imported secrets (e.g., 30d, 90d)")
 }

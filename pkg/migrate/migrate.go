@@ -3,6 +3,7 @@ package migrate
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,6 +42,12 @@ type BatchStore interface {
 	StoreSecret(ctx context.Context, key string, value []byte, expiresAt time.Time, metadata map[string]string) error
 	// Exists verifies read-back presence of a stored key without exposing its raw value.
 	Exists(ctx context.Context, key string) (bool, error)
+}
+
+// ValueVerifier is an optional extension of BatchStore that performs constant-time
+// read-back value-equality verification before any destructive source-file shred.
+type ValueVerifier interface {
+	VerifySecret(ctx context.Context, key string, expected []byte, requireBackendRead bool) (bool, error)
 }
 
 // LocksmithAdapter adapts *locksmith.Locksmith to BatchStore with single-session amortization.
@@ -106,17 +113,50 @@ func (a *LocksmithAdapter) Exists(_ context.Context, key string) (bool, error) {
 	return false, nil
 }
 
+// VerifySecret performs constant-time read-back value-equality verification against the stored secret.
+// When requireBackendRead is true (mandatory before --shred), it bypasses any in-memory/disk cache
+// and reads back directly from the underlying backend. Read-back buffers are explicitly zeroized.
+func (a *LocksmithAdapter) VerifySecret(_ context.Context, key string, expected []byte, requireBackendRead bool) (bool, error) {
+	if a == nil || a.LS == nil {
+		return false, fmt.Errorf("locksmith store is not initialized")
+	}
+	opts := a.LS.Options
+	opts.DisableAudit = true
+	opts.OnlyCached = false
+	opts.RequireBiometrics = a.RequireBiometrics
+	opts.BypassCache = requireBackendRead || !a.RequireBiometrics
+
+	got, err := a.LS.GetWithOptions(key, opts)
+	if err != nil {
+		return false, err
+	}
+	defer slice.ExplicitBzero(got)
+	if got == nil {
+		return false, nil
+	}
+	return subtle.ConstantTimeCompare(got, expected) == 1, nil
+}
+
 // Options controls `locksmith migrate .env`.
+// Zero-value Options is non-destructive by default (ShredSource=false).
 type Options struct {
 	WorkspaceRoot     string
 	EnvFile           string
 	ProjectName       string
+	ShredSource       bool
 	KeepSource        bool
+	ExplicitShred     bool
 	DryRun            bool
 	NonInteractive    bool
 	HasAmbientSession bool
 	ExpiresIn         time.Duration
 	Store             BatchStore
+}
+
+// shouldShredSource enforces fail-safe non-destructive default: shredding occurs ONLY
+// when ShredSource is explicitly enabled AND KeepSource is false.
+func (o Options) shouldShredSource() bool {
+	return o.ShredSource && !o.KeepSource
 }
 
 // PlannedEntry describes a single secret scheduled for import during --dry-run.
@@ -160,25 +200,43 @@ func HasAmbientSessionTicket() bool {
 		strings.TrimSpace(os.Getenv("FABRIAL_SESSION_ID")) != ""
 }
 
+func validateLiveMigrateStore(opts Options) error {
+	if opts.DryRun {
+		return nil
+	}
+	if opts.NonInteractive && opts.shouldShredSource() && !opts.ExplicitShred {
+		return &ux.FixForwardError{
+			Tool:           "locksmith",
+			Code:           "LOCKSMITH_NON_INTERACTIVE_SHRED_REFUSED",
+			Summary:        "Refused implicit .env shredding in --non-interactive mode",
+			RemediationCmd: "locksmith migrate .env --non-interactive --shred",
+			WhyOneLiner:    "Destructive shredding in headless runs requires explicit --shred opt-in; omit --shred to retain .env safely.",
+			ExitCode:       1,
+		}
+	}
+	if opts.Store == nil {
+		return &ux.FixForwardError{
+			Tool: "locksmith", Code: "LOCKSMITH_STORE_UNAVAILABLE",
+			Summary: "Locksmith vault backend is not initialized", RemediationCmd: "locksmith list",
+			WhyOneLiner: "A working local keychain backend is required before migrating secrets.", ExitCode: 1,
+		}
+	}
+	if opts.NonInteractive && opts.Store.RequiresInteractiveUnlock() && !opts.HasAmbientSession {
+		return &ux.FixForwardError{
+			Tool: "locksmith", Code: "ERR_BIOMETRIC_INTERACTION_REQUIRED",
+			Summary:        "Biometric unlock paused in headless --non-interactive mode without an ambient lease",
+			RemediationCmd: "locksmith step-up",
+			WhyOneLiner:    "Run 'locksmith step-up' to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
+			DeepWhy:        "Headless coding agents must never block on interactive Touch ID prompts across parallel worktrees. Run 'locksmith step-up' from an interactive terminal to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
+			References:     []string{"UB-CLI-v2#multi-agent-concurrency"}, ExitCode: 82,
+		}
+	}
+	return nil
+}
+
 func validateMigrateOptions(opts Options) (absRoot, relEnv, project string, err error) {
-	if !opts.DryRun {
-		if opts.Store == nil {
-			return "", "", "", &ux.FixForwardError{
-				Tool: "locksmith", Code: "LOCKSMITH_STORE_UNAVAILABLE",
-				Summary: "Locksmith vault backend is not initialized", RemediationCmd: "locksmith list",
-				WhyOneLiner: "A working local keychain backend is required before migrating secrets.", ExitCode: 1,
-			}
-		}
-		if opts.NonInteractive && opts.Store.RequiresInteractiveUnlock() && !opts.HasAmbientSession {
-			return "", "", "", &ux.FixForwardError{
-				Tool: "locksmith", Code: "ERR_BIOMETRIC_INTERACTION_REQUIRED",
-				Summary:        "Biometric unlock paused in headless --non-interactive mode without an ambient lease",
-				RemediationCmd: "locksmith step-up",
-				WhyOneLiner:    "Run 'locksmith step-up' to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
-				DeepWhy:        "Headless coding agents must never block on interactive Touch ID prompts across parallel worktrees. Run 'locksmith step-up' from an interactive terminal to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases.",
-				References:     []string{"UB-CLI-v2#multi-agent-concurrency"}, ExitCode: 82,
-			}
-		}
+	if err = validateLiveMigrateStore(opts); err != nil {
+		return "", "", "", err
 	}
 	wsDir := strings.TrimSpace(opts.WorkspaceRoot)
 	if wsDir == "" {
@@ -376,13 +434,15 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 		})
 	}
 
+	keepSource := !opts.shouldShredSource()
+
 	if opts.DryRun {
 		existingGI, giErr := readExistingGitignore(root, ".gitignore")
 		if giErr != nil {
 			return nil, giErr
 		}
 		plannedGI := missingGitignoreRules(existingGI)
-		return buildDryRunResult(project, namespace, relEnv, keyNames, planned, plannedGI, opts.KeepSource), nil
+		return buildDryRunResult(project, namespace, relEnv, keyNames, planned, plannedGI, keepSource), nil
 	}
 
 	keys, err := storeMigratedBatch(ctx, opts, project, relEnv, namespace, entries)
@@ -390,8 +450,10 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	// Read-back verification gate: verify every written key exists before mutating .gitignore or shredding source .env.
-	if err := verifyMigratedBatch(ctx, opts.Store, namespace, keys, relEnv); err != nil {
+	// Read-back verification gate: verify every written key exists and matches its source bytes
+	// before mutating .gitignore or shredding source .env. Before destructive shredding, require
+	// direct backend read-back (bypassing cache) to prove durable persistence.
+	if err := verifyMigratedBatch(ctx, opts.Store, namespace, entries, relEnv, !keepSource); err != nil {
 		return nil, err
 	}
 
@@ -400,7 +462,7 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	shredded, keepWarning, err := finalizeSourceFile(root, relEnv, opts.KeepSource)
+	shredded, keepWarning, err := finalizeSourceFile(root, relEnv, keepSource)
 	if err != nil {
 		return nil, err
 	}
@@ -409,32 +471,43 @@ func MigrateEnv(ctx context.Context, opts Options) (*Result, error) {
 	return res, nil
 }
 
-func verifyMigratedBatch(ctx context.Context, store BatchStore, namespace string, keys []string, relEnv string) error {
-	for _, k := range keys {
-		fullKey := namespace + "/" + k
+func verifyMigratedBatch(ctx context.Context, store BatchStore, namespace string, entries []parsedEntry, relEnv string, requireBackendRead bool) error {
+	verifier, hasValueVerifier := store.(ValueVerifier)
+	for _, entry := range entries {
+		fullKey := namespace + "/" + entry.key
 		exists, err := store.Exists(ctx, fullKey)
 		if err != nil || !exists {
-			return &ux.FixForwardError{
-				Tool:           "locksmith",
-				Code:           "LOCKSMITH_VERIFY_FAILED",
-				Summary:        fmt.Sprintf("Read-back verification failed for key %s; source %s was NOT shredded", k, relEnv),
-				RemediationCmd: "locksmith doctor",
-				WhyOneLiner:    "locksmith requires read-back confirmation in the vault before shredding plaintext .env files.",
-				ExitCode:       1,
+			return verifyFailedError(entry.key, relEnv, "missing key during read-back")
+		}
+		if hasValueVerifier {
+			matched, vErr := verifier.VerifySecret(ctx, fullKey, entry.value, requireBackendRead)
+			if vErr != nil || !matched {
+				return verifyFailedError(entry.key, relEnv, "stored value did not match source bytes")
 			}
 		}
 	}
 	return nil
 }
 
+func verifyFailedError(key, relEnv, reason string) error {
+	return &ux.FixForwardError{
+		Tool:           "locksmith",
+		Code:           "LOCKSMITH_VERIFY_FAILED",
+		Summary:        fmt.Sprintf("Read-back verification failed for key %s (%s); source %s was NOT shredded", key, reason, relEnv),
+		RemediationCmd: "locksmith doctor",
+		WhyOneLiner:    "locksmith requires exact read-back verification in the vault before shredding plaintext .env files.",
+		ExitCode:       1,
+	}
+}
+
 func buildDryRunResult(project, namespace, relEnv string, keys []string, planned []PlannedEntry, plannedGI []string, keepSource bool) *Result {
 	nextCmd := fmt.Sprintf("locksmith migrate %s --project %s", relEnv, project)
-	if keepSource {
-		nextCmd += " --keep-source"
+	if !keepSource {
+		nextCmd += " --shred"
 	}
-	shredPlan := "would zero-overwrite and unlink " + relEnv + " after read-back verification"
+	shredPlan := "would zero-overwrite and unlink " + relEnv + " after value-equality read-back verification (--shred)"
 	if keepSource {
-		shredPlan = "would keep " + relEnv + " on disk (--keep-source)"
+		shredPlan = "would keep " + relEnv + " on disk (default safe mode; pass --shred to remove after verifying)"
 	}
 	return &Result{
 		Tool:                "locksmith",
@@ -468,7 +541,7 @@ func zeroEntries(entries []parsedEntry) {
 
 func finalizeSourceFile(root *os.Root, relEnv string, keepSource bool) (bool, string, error) {
 	if keepSource {
-		return false, fmt.Sprintf("Plaintext %s was kept on disk because --keep-source was passed; shred it once verified.", relEnv), nil
+		return false, fmt.Sprintf("Plaintext %s was retained on disk; verify with 'locksmith list --details' then re-run with --shred to remove it.", relEnv), nil
 	}
 	if err := secureShredInRoot(root, relEnv); err != nil {
 		return false, "", err
@@ -542,7 +615,7 @@ func (r *Result) Render(w io.Writer, asJSON bool, showWhy bool) error {
 
 	shredSummary := "and shredded " + r.SourceFile
 	if !r.Shredded {
-		shredSummary = "(kept " + r.SourceFile + " via --keep-source)"
+		shredSummary = "(retained " + r.SourceFile + " on disk)"
 	}
 
 	if _, err := fmt.Fprintf(w, "✓ locksmith: imported %d secrets from %s into Touch ID keychain (%s) %s\n",

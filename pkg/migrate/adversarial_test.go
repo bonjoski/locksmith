@@ -22,6 +22,7 @@ type mockBatchStore struct {
 	beginCalls          int
 	stored              map[string]string
 	failExistsKey       string
+	corruptVerifyKey    string
 }
 
 func (m *mockBatchStore) RequiresInteractiveUnlock() bool {
@@ -53,6 +54,19 @@ func (m *mockBatchStore) Exists(_ context.Context, key string) (bool, error) {
 	}
 	_, ok := m.stored[key]
 	return ok, nil
+}
+
+func (m *mockBatchStore) VerifySecret(_ context.Context, key string, expected []byte, _ bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.corruptVerifyKey != "" && key == m.corruptVerifyKey {
+		return false, nil
+	}
+	got, ok := m.stored[key]
+	if !ok {
+		return false, nil
+	}
+	return got == string(expected), nil
 }
 
 func TestLocksmithMigrate_RejectsSymlinkAndNeverLogsValues(t *testing.T) {
@@ -148,6 +162,7 @@ func assertValidEnvShredsAndNeverLogsCanary(t *testing.T) {
 		WorkspaceRoot: wsGood,
 		EnvFile:       ".env",
 		ProjectName:   "my-app",
+		ShredSource:   true,
 		Store:         goodStore,
 	})
 	if err != nil {
@@ -278,6 +293,7 @@ func TestLocksmithMigrate_HeadlessNonInteractiveExit82_N8(t *testing.T) {
 				WorkspaceRoot:     ws,
 				EnvFile:           ".env",
 				ProjectName:       "headless-app",
+				KeepSource:        true,
 				NonInteractive:    true,
 				HasAmbientSession: false,
 				Store:             store,
@@ -320,22 +336,21 @@ func TestLocksmithMigrate_KeepSourceAndPathEscapeRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// KeepSource preserves .env
+	// Zero-value Options{} (ShredSource=false) is non-destructive by default
 	res, err := MigrateEnv(context.Background(), Options{
 		WorkspaceRoot: ws,
 		EnvFile:       ".env",
 		ProjectName:   "keep-app",
-		KeepSource:    true,
 		Store:         &mockBatchStore{},
 	})
 	if err != nil {
-		t.Fatalf("keep-source migrate failed: %v", err)
+		t.Fatalf("default non-destructive migrate failed: %v", err)
 	}
 	if res.Shredded || res.KeepSourceWarning == "" {
-		t.Fatalf("expected Shredded=false with warning, got: %+v", res)
+		t.Fatalf("expected Shredded=false with warning on zero-value Options, got: %+v", res)
 	}
 	if _, statErr := os.Stat(filepath.Join(ws, ".env")); statErr != nil {
-		t.Fatalf("expected .env to remain on disk with --keep-source: %v", statErr)
+		t.Fatalf("expected .env to remain on disk by default: %v", statErr)
 	}
 
 	// Path traversal rejected
@@ -350,5 +365,55 @@ func TestLocksmithMigrate_KeepSourceAndPathEscapeRejection(t *testing.T) {
 		if !errors.As(err, &ffe) || ffe.Code != "LOCKSMITH_PATH_ESCAPE_REJECTED" {
 			t.Fatalf("expected LOCKSMITH_PATH_ESCAPE_REJECTED for %q, got: %v", bad, err)
 		}
+	}
+}
+
+func TestLocksmithMigrate_ValueEqualityMismatchAbortsShred(t *testing.T) {
+	ws := t.TempDir()
+	envPath := filepath.Join(ws, ".env")
+	if err := os.WriteFile(envPath, []byte("TOKEN=expected-value-0000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &mockBatchStore{corruptVerifyKey: "project/verify-mismatch/TOKEN"}
+	_, err := MigrateEnv(context.Background(), Options{
+		WorkspaceRoot: ws,
+		EnvFile:       ".env",
+		ProjectName:   "verify-mismatch",
+		ShredSource:   true,
+		ExplicitShred: true,
+		Store:         store,
+	})
+	var ffe *ux.FixForwardError
+	if !errors.As(err, &ffe) || ffe.Code != "LOCKSMITH_VERIFY_FAILED" {
+		t.Fatalf("expected LOCKSMITH_VERIFY_FAILED on byte mismatch, got %T %v", err, err)
+	}
+	if _, statErr := os.Stat(envPath); statErr != nil {
+		t.Fatalf("DATA LOSS: .env was deleted despite read-back value mismatch: %v", statErr)
+	}
+}
+
+func TestLocksmithMigrate_NonInteractiveImplicitShredRefused(t *testing.T) {
+	ws := t.TempDir()
+	envPath := filepath.Join(ws, ".env")
+	if err := os.WriteFile(envPath, []byte("TOKEN=safe-value-0000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := MigrateEnv(context.Background(), Options{
+		WorkspaceRoot:  ws,
+		EnvFile:        ".env",
+		ProjectName:    "headless-shred",
+		ShredSource:    true,
+		ExplicitShred:  false,
+		NonInteractive: true,
+		Store:          &mockBatchStore{},
+	})
+	var ffe *ux.FixForwardError
+	if !errors.As(err, &ffe) || ffe.Code != "LOCKSMITH_NON_INTERACTIVE_SHRED_REFUSED" {
+		t.Fatalf("expected LOCKSMITH_NON_INTERACTIVE_SHRED_REFUSED, got %T %v", err, err)
+	}
+	if _, statErr := os.Stat(envPath); statErr != nil {
+		t.Fatalf("DATA LOSS: .env was deleted during refused non-interactive shred: %v", statErr)
 	}
 }

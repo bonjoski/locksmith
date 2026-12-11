@@ -478,9 +478,7 @@ func TestAdversarial_DoctorWorkstationV1JSONContract(t *testing.T) {
 		t.Fatalf("unexpected v1 workstation doctor payload: %+v", v1)
 	}
 
-	if f := doctorCmd.Flags().Lookup("workstation"); f != nil {
-		f.Changed = false
-	}
+	// Verify resetDoctorFlags clears --workstation Changed state without manual intervention
 	v2, _, _ := execRootJSON[locksmith.DoctorReport](t, []string{"--non-interactive", "doctor", "--json", "--home", cleanHome})
 	if v2.SchemaVersion != locksmith.DoctorSchemaVersion || !v2.Healthy || len(v2.Checks) < 9 {
 		t.Fatalf("unexpected v2 doctor payload: %+v", v2)
@@ -489,5 +487,28 @@ func TestAdversarial_DoctorWorkstationV1JSONContract(t *testing.T) {
 	found, _, findErr := rootCmd.Find([]string{"daemon", "start"})
 	if findErr != nil || found == nil || found.Name() != "start" {
 		t.Fatalf("expected 'locksmith daemon start' to resolve, got %v (err=%v)", found, findErr)
+	}
+}
+
+func TestAdversarial_DoctorStrictAndTapHints(t *testing.T) {
+	cleanHome := t.TempDir()
+	v2, _, _ := execRootJSON[locksmith.DoctorReport](t, []string{"--non-interactive", "doctor", "--json", "--home", cleanHome})
+	if v2.Verdict != "VERIFIED" {
+		t.Fatalf("expected clean synthetic doctor verdict VERIFIED, got %q (warnings=%d)", v2.Verdict, v2.Warnings)
+	}
+	for _, chk := range v2.Checks {
+		if strings.Contains(chk.Recommendation, "bonjoski/locksmith/locksmith") {
+			t.Fatalf("legacy tap leaked in doctor recommendation: %+v", chk)
+		}
+		if chk.ID == "daemon-socket-liveness" && !strings.Contains(chk.Recommendation, "locksmith daemon start") {
+			t.Fatalf("expected 'locksmith daemon start' in daemon recommendation, got %q", chk.Recommendation)
+		}
+	}
+
+	degraded := &locksmith.DoctorReport{Healthy: true, Warnings: 1, Verdict: "DEGRADED"}
+	strictErr := evaluateDoctorExit(degraded, true, false)
+	var ffe *ux.FixForwardError
+	if !errors.As(strictErr, &ffe) || ffe.Code != "LOCKSMITH_DOCTOR_STRICT_FAILED" {
+		t.Fatalf("expected LOCKSMITH_DOCTOR_STRICT_FAILED under --strict, got %T %v", strictErr, strictErr)
 	}
 }

@@ -1,4 +1,4 @@
-# Locksmith (v3.6.0)
+# Locksmith (v3.6.2)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
@@ -10,14 +10,14 @@
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
 - UB-CLI-v2 Global Ergonomics: Persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` (deterministic exit `82` with live fix-forward hints) across all commands.
 
-## CLI Reference (Grouped — v3.6.0)
+## CLI Reference (Grouped — v3.6.2)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
 - `locksmith get <key> [--json] [-n]`: [Human-Interactive] Retrieve a secret value from the biometric vault.
 - `locksmith list [--details] [--json]` (alias `ls`): [Agent-Safe] List stored secret keys (values redacted).
 - `locksmith delete <key>` (alias `rm`): [Human-Interactive] Remove a secret from the biometric vault.
-- `locksmith migrate [env-file] [--dry-run] [--json] [--shred|--keep-source]`: [Human-Interactive] Symlink-safe `.env` import into keychain (`project/<repo>/<KEY>`), read-back verification, `.gitignore` hardening, and zero-overwrite shred.
+- `locksmith migrate [env-file] [--dry-run] [--json] [--shred|--keep-source]`: [Human-Interactive] Symlink-safe `.env` import into keychain (`project/<repo>/<KEY>`), read-back value-equality verification, `.gitignore` hardening, and opt-in zero-overwrite shred (`--shred=false` by default).
 
 ### 2. Execution & Injection
 - `locksmith slice [secret-key] [--] <cmd>`: [Agent-Safe] Execute a command with secrets injected via inherited FD-3 memory slice (zero env vars).
@@ -45,7 +45,7 @@
 ### 5. Agent MCP, UI & Diagnostics
 - `locksmith mcp [--allow-raw-agent-secrets]`: [Agent-Safe] Launch stdio `UB-MCP-v1` server (`locksmith_checkout_lease`, `locksmith_list_secrets`, `locksmith_get_secret`).
 - `locksmith cockpit [-d]`: [Human-Interactive] Launch the Locksmith Cockpit desktop application.
-- `locksmith doctor [--json] [--home <dir>]`: [Agent-Safe] Itemized read-only audit of workstation credential hygiene (SSH, cloud, package, MCP, shell history) plus hardware enclave, macOS `keychain-access-groups` entitlements, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, zero Touch ID prompts).
+- `locksmith doctor [--json] [--strict] [--home <dir>]`: [Agent-Safe] Itemized read-only audit of workstation credential hygiene (SSH, cloud, package, MCP, shell history) plus hardware enclave, macOS `keychain-access-groups` entitlements, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, `VERIFIED`/`DEGRADED` verdict, `--strict` fails closed on warnings, zero Touch ID prompts).
 - `locksmith integrations <aliases|doctor|migrate|scrub>`: [Human-Interactive] Scan, migrate, and scrub plaintext tokens in CLI integration configs.
 - `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts).
 - `locksmith version [--json]`: [Agent-Safe] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).

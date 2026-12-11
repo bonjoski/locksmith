@@ -54,16 +54,28 @@ func (m *mockBackend) Set(service, account string, data []byte, requireBiometric
 	if m.storage == nil {
 		m.storage = make(map[string][]byte)
 	}
-	m.storage[account] = data
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	m.storage[account] = cp
 	return nil
 }
 
 func (m *mockBackend) Get(service, account string, useBiometrics bool, prompt string) ([]byte, error) {
 	m.getCalls++
+	if m.storage != nil {
+		if raw, ok := m.storage[account]; ok {
+			cp := make([]byte, len(raw))
+			copy(cp, raw)
+			return cp, nil
+		}
+	}
 	return []byte("{\"value\":null,\"created_at\":\"0001-01-01T00:00:00Z\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"), nil
 }
 
 func (m *mockBackend) Delete(service, account string, useBiometrics bool, prompt string) error {
+	if m.storage != nil {
+		delete(m.storage, account)
+	}
 	return nil
 }
 

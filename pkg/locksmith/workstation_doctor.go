@@ -49,6 +49,7 @@ type DoctorReport struct {
 	Timestamp     string                      `json:"timestamp"`
 	Platform      string                      `json:"platform"`
 	HomeDir       string                      `json:"home_dir"`
+	Verdict       string                      `json:"verdict"` // "VERIFIED" | "DEGRADED"
 	Healthy       bool                        `json:"healthy"`
 	Passed        int                         `json:"passed"`
 	Warnings      int                         `json:"warnings"`
@@ -240,7 +241,7 @@ func RunDoctor(opts DoctorOptions) (*DoctorReport, error) {
 	report.Checks = append(report.Checks,
 		checkEnclaveHardwareAvailability(opts.NonInteractive, homeOverridden),
 		checkMacOSKeychainEntitlements(opts.ExecutablePath, opts.NonInteractive, homeOverridden),
-		checkDaemonSocketLiveness(homeDir),
+		checkDaemonSocketLiveness(homeDir, homeOverridden),
 		checkSpiffeSocketLiveness(homeDir),
 	)
 
@@ -259,6 +260,11 @@ func RunDoctor(opts DoctorOptions) (*DoctorReport, error) {
 		}
 	}
 	report.Healthy = report.Failures == 0
+	if report.Failures == 0 && report.Warnings == 0 {
+		report.Verdict = "VERIFIED"
+	} else {
+		report.Verdict = "DEGRADED"
+	}
 	return report, nil
 }
 
@@ -312,34 +318,59 @@ func checkMacOSKeychainEntitlements(exePath string, nonInteractive, homeOverridd
 	}
 	check.Status = StatusWarn
 	check.Details = sig.Detail
-	check.Recommendation = "Install signed release via 'brew install bonjoski/locksmith/locksmith' or run 'make sign'"
+	check.Recommendation = "Install signed release via 'brew install bonjoski/tap/locksmith' (Developer ID signed; ad-hoc 'make sign' lacks persistent trust)"
 	return check
 }
 
-func checkDaemonSocketLiveness(homeDir string) DoctorCheck {
+func checkDaemonSocketLiveness(homeDir string, homeOverridden bool) DoctorCheck {
 	check := DoctorCheck{
 		ID:       "daemon-socket-liveness",
 		Category: "sockets",
 		Title:    "Resident daemon Unix socket liveness",
 	}
-	candidates := []string{
-		filepath.Join(homeDir, ".locksmith", "locksmithd.sock"),
-		filepath.Join(homeDir, ".locksmith", "locksmith.sock"),
-	}
-	sockPath := ""
-	for _, c := range candidates {
-		if _, err := os.Lstat(c); err == nil {
-			sockPath = c
-			break
-		}
-	}
+	sockPath := findDaemonSocketCandidate(homeDir, homeOverridden)
 	if sockPath == "" {
 		check.Status = StatusSkipped
-		check.Details = "Daemon socket not present under ~/.locksmith/ (resident daemon not started)"
-		check.Recommendation = "Run 'locksmith daemon' to start the ephemeral lease daemon"
+		check.Details = "[OPTIONAL] Daemon socket not present under ~/.locksmith/ (not required for basic add/migrate/run)"
+		check.Recommendation = "Optional: run 'locksmith daemon start' to enable the 300s amortized lease daemon"
 		return check
 	}
-	return inspectUnixSocketCheck(check, sockPath, homeDir, "locksmith daemon gc")
+	staleHint := "locksmith daemon gc"
+	if filepath.Clean(sockPath) != filepath.Clean(DefaultSocketPath()) {
+		staleHint = fmt.Sprintf("locksmith daemon gc --socket %s", sockPath)
+	}
+	return inspectUnixSocketCheck(check, sockPath, homeDir, staleHint)
+}
+
+func findDaemonSocketCandidate(homeDir string, homeOverridden bool) string {
+	candidates := make([]string, 0, 5)
+	if !homeOverridden {
+		for _, envKey := range []string{"LOCKSMITH_SOCKET", "LOCKSMITH_SOCK"} {
+			if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+				candidates = append(candidates, filepath.Clean(v))
+			}
+		}
+	}
+	candidates = append(candidates,
+		filepath.Join(homeDir, ".locksmith", "locksmithd.sock"),
+		filepath.Join(homeDir, ".locksmith", "locksmith.sock"),
+	)
+	for _, c := range candidates {
+		if _, err := os.Lstat(c); err == nil {
+			return c
+		}
+	}
+	// Fallback socket path matching DefaultSocketPath(): only consider if owned by current UID
+	// so another local user on a shared host cannot DoS doctor via shared temp dir entries.
+	if !homeOverridden && runtime.GOOS != "windows" {
+		tmpSock := filepath.Join(os.TempDir(), fmt.Sprintf("locksmithd-%d.sock", os.Getuid()))
+		if info, err := os.Lstat(tmpSock); err == nil {
+			if owned, _, _ := socketOwnedByCurrentUser(info); owned && info.Mode()&os.ModeSymlink == 0 {
+				return tmpSock
+			}
+		}
+	}
+	return ""
 }
 
 func checkSpiffeSocketLiveness(homeDir string) DoctorCheck {
@@ -351,11 +382,42 @@ func checkSpiffeSocketLiveness(homeDir string) DoctorCheck {
 	sockPath := filepath.Join(homeDir, ".locksmith", "spiffe.sock")
 	if _, err := os.Lstat(sockPath); err != nil {
 		check.Status = StatusSkipped
-		check.Details = "SPIFFE Workload API socket ~/.locksmith/spiffe.sock not present"
-		check.Recommendation = "Run 'locksmith ca serve-spiffe' to start the SPIFFE Workload API daemon"
+		check.Details = "[OPTIONAL] SPIFFE Workload API socket ~/.locksmith/spiffe.sock not present (not required for basic add/migrate/run)"
+		check.Recommendation = "Optional: run 'locksmith ca serve-spiffe' to start the SPIFFE Workload API daemon"
 		return check
 	}
 	return inspectUnixSocketCheck(check, sockPath, homeDir, "locksmith ca serve-spiffe")
+}
+
+func resolveConfinedSocketPath(check DoctorCheck, sockPath, homeDir, staleHint string, info os.FileInfo) (string, os.FileInfo, *DoctorCheck) {
+	if info.Mode()&os.ModeSymlink == 0 {
+		return sockPath, info, nil
+	}
+	resolved, rErr := filepath.EvalSymlinks(sockPath)
+	if rErr != nil {
+		check.Status = StatusWarn
+		check.Details = fmt.Sprintf("Socket symlink %s is dangling or unreadable", sockPath)
+		check.Recommendation = staleHint
+		return "", nil, &check
+	}
+	lockDir := filepath.Clean(filepath.Join(homeDir, ".locksmith"))
+	if canonicalLockDir, cErr := filepath.EvalSymlinks(lockDir); cErr == nil && canonicalLockDir != "" {
+		lockDir = filepath.Clean(canonicalLockDir)
+	}
+	if !strings.HasPrefix(filepath.Clean(resolved), lockDir+string(filepath.Separator)) {
+		check.Status = StatusFail
+		check.Details = fmt.Sprintf("Refused socket symlink %s pointing outside ~/.locksmith/", sockPath)
+		check.Recommendation = fmt.Sprintf("Inspect and remove unexpected symlink %s", sockPath)
+		return "", nil, &check
+	}
+	targetInfo, err := os.Lstat(resolved)
+	if err != nil {
+		check.Status = StatusWarn
+		check.Details = fmt.Sprintf("Socket target %s is unreadable", resolved)
+		check.Recommendation = staleHint
+		return "", nil, &check
+	}
+	return resolved, targetInfo, nil
 }
 
 func inspectUnixSocketCheck(check DoctorCheck, sockPath, homeDir, staleHint string) DoctorCheck {
@@ -366,46 +428,44 @@ func inspectUnixSocketCheck(check DoctorCheck, sockPath, homeDir, staleHint stri
 		return check
 	}
 
-	targetPath := sockPath
-	if info.Mode()&os.ModeSymlink != 0 {
-		resolved, rErr := filepath.EvalSymlinks(sockPath)
-		if rErr != nil {
-			check.Status = StatusWarn
-			check.Details = fmt.Sprintf("Socket symlink %s is dangling or unreadable", sockPath)
-			check.Recommendation = staleHint
-			return check
-		}
-		lockDir := filepath.Clean(filepath.Join(homeDir, ".locksmith"))
-		if canonicalLockDir, cErr := filepath.EvalSymlinks(lockDir); cErr == nil && canonicalLockDir != "" {
-			lockDir = filepath.Clean(canonicalLockDir)
-		}
-		if !strings.HasPrefix(filepath.Clean(resolved), lockDir+string(filepath.Separator)) {
-			check.Status = StatusFail
-			check.Details = fmt.Sprintf("Refused socket symlink %s pointing outside ~/.locksmith/", sockPath)
-			check.Recommendation = fmt.Sprintf("Inspect and remove unexpected symlink %s", sockPath)
-			return check
-		}
-		targetPath = resolved
-		info, err = os.Lstat(targetPath)
-		if err != nil {
-			check.Status = StatusWarn
-			check.Details = fmt.Sprintf("Socket target %s is unreadable", targetPath)
-			check.Recommendation = staleHint
-			return check
-		}
+	targetPath, targetInfo, early := resolveConfinedSocketPath(check, sockPath, homeDir, staleHint, info)
+	if early != nil {
+		return *early
 	}
-
-	if info.Mode()&os.ModeSocket == 0 {
+	if targetInfo.Mode()&os.ModeSocket == 0 {
 		check.Status = StatusWarn
 		check.Details = fmt.Sprintf("Path %s exists but is not a Unix domain socket", targetPath)
 		check.Recommendation = fmt.Sprintf("Inspect non-socket file at %s", targetPath)
 		return check
 	}
-
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+	if owned, gotUID, wantUID := socketOwnedByCurrentUser(targetInfo); !owned {
 		check.Status = StatusFail
-		check.Details = fmt.Sprintf("Socket %s has overly permissive mode %04o (expected 0600)", targetPath, info.Mode().Perm())
+		check.Details = fmt.Sprintf("Refused socket %s owned by UID %d (expected %d)", targetPath, gotUID, wantUID)
+		check.Recommendation = fmt.Sprintf("Inspect ownership of %s or unset LOCKSMITH_SOCKET", targetPath)
+		return check
+	}
+	if runtime.GOOS != "windows" && targetInfo.Mode().Perm()&0077 != 0 {
+		check.Status = StatusFail
+		check.Details = fmt.Sprintf("Socket %s has overly permissive mode %04o (expected 0600)", targetPath, targetInfo.Mode().Perm())
 		check.Recommendation = fmt.Sprintf("chmod 600 %s", targetPath)
+		return check
+	}
+	return probeUnixSocketLive(check, targetPath, targetInfo, staleHint)
+}
+
+func probeUnixSocketLive(check DoctorCheck, targetPath string, info os.FileInfo, staleHint string) DoctorCheck {
+	// Re-verify Lstat invariants immediately before dialing to minimize TOCTOU swap exposure.
+	recheck, rErr := os.Lstat(targetPath)
+	if rErr != nil || recheck.Mode()&os.ModeSymlink != 0 || recheck.Mode()&os.ModeSocket == 0 {
+		check.Status = StatusFail
+		check.Details = fmt.Sprintf("Socket %s changed unexpectedly before liveness probe", targetPath)
+		check.Recommendation = fmt.Sprintf("Inspect %s and run '%s'", targetPath, staleHint)
+		return check
+	}
+	if owned, _, _ := socketOwnedByCurrentUser(recheck); !owned {
+		check.Status = StatusFail
+		check.Details = fmt.Sprintf("Socket %s ownership changed unexpectedly before liveness probe", targetPath)
+		check.Recommendation = fmt.Sprintf("Inspect ownership of %s", targetPath)
 		return check
 	}
 
