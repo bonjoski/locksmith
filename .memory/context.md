@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- feat(cnsa2): upgrade CA, SVID, DSSE, StepUp, Composite SE+PQC, and sovereign digests to ML-DSA-87 and SHA-512 (v3.6.0)
+- fix(crypto): enforce >=2048-bit RSA guard in GitHub App rotator and 32-byte AES-256 cache keys (v3.5.6)
 - feat(buildkit): add zero-disk `locksmith docker-build` ephemeral BuildKit secret injection (v3.5.5)
 - ci(dependabot): group github/codeql-action/* updates for atomic version parity
 - Merge pull request #133 from bonjoski/dependabot/cargo/desktop/src-tauri/cargo-1cadb97a2a
-- deps(deps): bump cookie
-- feat(policy): add PPMS v1 policy manifest and EPVP v1 stdin validator (v3.5.4)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.
