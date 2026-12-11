@@ -447,7 +447,7 @@ func verifyAliasesAndVersionJSON(t *testing.T) {
 		}
 	}
 	vInfo, _, _ := execRootJSON[locksmith.VersionInfo](t, []string{"version", "--json"})
-	if vInfo.Version != "3.6.0" || vInfo.GoVersion == "" {
+	if vInfo.Version != locksmith.Version || vInfo.GoVersion == "" {
 		t.Fatalf("unexpected version provenance: %+v", vInfo)
 	}
 }
