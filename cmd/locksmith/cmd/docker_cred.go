@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,13 @@ func normalizeDockerServerURL(raw string) (string, error) {
 }
 
 func dockerSecretKeyForServer(serverURL string) string {
+	sum := sha512.Sum512([]byte(serverURL))
+	return "docker/reg/" + hex.EncodeToString(sum[:16])
+}
+
+// legacyDockerSecretKeyForServer derives the pre-v3.6.0 SHA-256 keychain lookup key
+// for transparent upgrade migration and erase cleanup without orphaning old entries.
+func legacyDockerSecretKeyForServer(serverURL string) string {
 	sum := sha256.Sum256([]byte(serverURL))
 	return "docker/reg/" + hex.EncodeToString(sum[:16])
 }
@@ -115,8 +123,12 @@ func handleDockerCredStore(r io.Reader) error {
 	defer slice.ExplicitBzero(payload)
 
 	forever := time.Now().Add(365 * 24 * time.Hour * 10)
-	if err := ls.SetWithBiometrics(dockerSecretKeyForServer(serverURL), payload, forever, globalBiometricReqs); err != nil {
+	primaryKey := dockerSecretKeyForServer(serverURL)
+	if err := ls.SetWithBiometrics(primaryKey, payload, forever, globalBiometricReqs); err != nil {
 		return fmt.Errorf("docker-cred store: failed to persist credential: %w", err)
+	}
+	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
+		_ = ls.Delete(legacyKey)
 	}
 
 	idx := loadDockerServerIndex()
@@ -138,8 +150,23 @@ func handleDockerCredGet(r io.Reader, w io.Writer) error {
 	if opts.AuditIdentity == "" {
 		opts.AuditIdentity = "docker:credsStore:get"
 	}
-	data, err := ls.GetWithOptions(dockerSecretKeyForServer(serverURL), opts)
+	primaryKey := dockerSecretKeyForServer(serverURL)
+	data, err := ls.GetWithOptions(primaryKey, opts)
 	if err != nil || len(data) == 0 {
+		legacyKey := legacyDockerSecretKeyForServer(serverURL)
+		if legacyKey != primaryKey {
+			if legacyData, legacyErr := ls.GetWithOptions(legacyKey, opts); legacyErr == nil && len(legacyData) > 0 {
+				data = legacyData
+				migCopy := append([]byte(nil), legacyData...)
+				defer slice.ExplicitBzero(migCopy)
+				forever := time.Now().Add(365 * 24 * time.Hour * 10)
+				if migErr := ls.SetWithBiometrics(primaryKey, migCopy, forever, globalBiometricReqs); migErr == nil {
+					_ = ls.Delete(legacyKey)
+				}
+			}
+		}
+	}
+	if len(data) == 0 {
 		return fmt.Errorf("credentials not found in native keychain for %s", serverURL)
 	}
 	defer slice.ExplicitBzero(data)
@@ -163,9 +190,13 @@ func handleDockerCredErase(r io.Reader) error {
 		return err
 	}
 
-	if delErr := ls.Delete(dockerSecretKeyForServer(serverURL)); delErr != nil {
-		// Best-effort delete: proceed to prune index even if secret was already absent.
+	primaryKey := dockerSecretKeyForServer(serverURL)
+	if delErr := ls.Delete(primaryKey); delErr != nil {
+		// Best-effort delete: proceed to prune legacy key and index even if primary was already absent.
 		_ = delErr
+	}
+	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
+		_ = ls.Delete(legacyKey)
 	}
 	idx := loadDockerServerIndex()
 	if _, exists := idx[serverURL]; exists {

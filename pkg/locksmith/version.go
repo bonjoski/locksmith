@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const Version = "3.5.6"
+const Version = "3.6.0"
 
 // Build provenance metadata injected at release build time via -ldflags,
 // falling back to Go build info (VCS revision / time) when unset.

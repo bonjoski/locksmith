@@ -2,7 +2,7 @@ package crypto
 
 import (
 	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"errors"
 )
@@ -22,8 +22,8 @@ var (
 )
 
 const (
-	// ExpectedMACSize defines the exact width of a SHA-256 HMAC (32 bytes).
-	ExpectedMACSize = 32
+	// ExpectedMACSize defines the exact width of a SHA-512 HMAC (64 bytes, CNSA 2.0).
+	ExpectedMACSize = 64
 )
 
 // AuthenticatedFrame represents a strictly delimited cryptographic envelope.
@@ -36,7 +36,7 @@ type AuthenticatedFrame struct {
 // Framing format:
 // [0:4] Payload Length (BigEndian uint32)
 // [4:4+len] Payload bytes
-// [4+len:4+len+32] HMAC-SHA256(key, Length || Payload)
+// [4+len:4+len+64] HMAC-SHA512(key, Length || Payload)
 func EncodeFrame(payload []byte, key []byte) ([]byte, error) {
 	if len(key) == 0 {
 		return nil, ErrInvalidKey
@@ -51,7 +51,7 @@ func EncodeFrame(payload []byte, key []byte) ([]byte, error) {
 
 	copy(out[4:], payload)
 
-	mac := hmac.New(sha256.New, key)
+	mac := hmac.New(sha512.New, key)
 	mac.Write(out[:4+payloadLen])
 	expectedMAC := mac.Sum(nil)
 	copy(out[4+payloadLen:], expectedMAC)
@@ -66,7 +66,7 @@ func VerifyAndDecodeFrame(raw []byte, key []byte) ([]byte, error) {
 		return nil, ErrInvalidKey
 	}
 
-	if len(raw) < ExpectedMACSize+4 { // Minimum: 4-byte payload length + 32-byte MAC
+	if len(raw) < ExpectedMACSize+4 { // Minimum: 4-byte payload length + 64-byte HMAC-SHA512 MAC
 		return nil, ErrEnvelopeCorrupt
 	}
 
@@ -90,7 +90,7 @@ func VerifyAndDecodeFrame(raw []byte, key []byte) ([]byte, error) {
 	receivedMAC := raw[4+payloadLen : expectedTotal]
 
 	// Compute HMAC over declared length prefix + payload
-	mac := hmac.New(sha256.New, key)
+	mac := hmac.New(sha512.New, key)
 	mac.Write(raw[:4+payloadLen])
 	expectedMAC := mac.Sum(nil)
 

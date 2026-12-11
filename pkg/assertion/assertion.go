@@ -5,8 +5,10 @@ package assertion
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -78,11 +80,148 @@ func base64URLDecode(s string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(s)
 }
 
-// ComputeKeyID generates a deterministic thumbprint for a P-256 public key.
+// ComputeKeyID generates a deterministic SHA-512 thumbprint for an ECDSA public key.
 func ComputeKeyID(pub *ecdsa.PublicKey) string {
-	h := sha256.New()
+	h := sha512.New()
 	h.Write(elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y))
 	return fmt.Sprintf("locksmith-se-%x", h.Sum(nil)[:8])
+}
+
+// ComputeMLDSA87KeyID generates a deterministic SHA-512 thumbprint for an ML-DSA-87 public key.
+func ComputeMLDSA87KeyID(pub *mldsa.PublicKey) string {
+	if pub == nil {
+		return ""
+	}
+	sum := sha512.Sum512(pub.Bytes())
+	return fmt.Sprintf("locksmith-mldsa87-%x", sum[:8])
+}
+
+// CompositeAssertionEnvelope pairs a hardware Secure Enclave ECDSA P-256 assertion with a
+// sovereign FIPS 204 ML-DSA-87 outer signature (strict AND-verification: both MUST verify).
+type CompositeAssertionEnvelope struct {
+	Version          string                   `json:"version"`
+	Algorithm        string                   `json:"alg"`
+	HardwareAssertion *ClientAssertionResponse `json:"hardware_assertion"`
+	PQCKeyID         string                   `json:"pqc_kid"`
+	PQCPublicKey     string                   `json:"pqc_pub"`
+	PQCSignature     string                   `json:"pqc_sig"`
+}
+
+const (
+	// CompositeAssertionVersion identifies the composite SE P-256 + ML-DSA-87 envelope schema.
+	CompositeAssertionVersion = "locksmith-composite-v1"
+	// CompositeAssertionAlg is the canonical composite algorithm identifier.
+	CompositeAssertionAlg = "SE-ES256+ML-DSA-87"
+	mldsa87SignatureSize  = 4627
+)
+
+func appendLengthPrefixed(dst []byte, s string) []byte {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
+	dst = append(dst, lenBuf[:]...)
+	return append(dst, s...)
+}
+
+// compositeSigningInput builds an unambiguous, encoder-independent length-prefixed
+// canonical signing input binding the inner hardware assertion and outer PQC metadata.
+func compositeSigningInput(hw *ClientAssertionResponse, pqcKeyID, pqcPubB64 string) []byte {
+	var out []byte
+	out = appendLengthPrefixed(out, CompositeAssertionVersion)
+	out = appendLengthPrefixed(out, CompositeAssertionAlg)
+	out = appendLengthPrefixed(out, hw.AssertionType)
+	out = appendLengthPrefixed(out, hw.AssertionToken)
+	out = appendLengthPrefixed(out, hw.KeyID)
+	out = appendLengthPrefixed(out, hw.Algorithm)
+	out = appendLengthPrefixed(out, pqcKeyID)
+	out = appendLengthPrefixed(out, pqcPubB64)
+	return out
+}
+
+// SignCompositeAssertion signs an assertion inside the hardware Secure Enclave (ECDSA P-256)
+// and wraps the canonical assertion and PQC key metadata in a FIPS 204 ML-DSA-87 outer signature.
+func SignCompositeAssertion(req ClientAssertionRequest, enclavePriv *ecdsa.PrivateKey, pqcPriv *mldsa.PrivateKey) (*CompositeAssertionEnvelope, error) {
+	if enclavePriv == nil {
+		return nil, errors.New("assertion: hardware enclave private key is nil")
+	}
+	if enclavePriv.Curve != elliptic.P256() {
+		return nil, errors.New("assertion: hardware enclave private key must use ECDSA P-256")
+	}
+	if pqcPriv == nil {
+		return nil, errors.New("assertion: ML-DSA-87 private key is nil")
+	}
+	if pqcPriv.PublicKey().Parameters() != mldsa.MLDSA87() {
+		return nil, errors.New("assertion: composite outer key must use ML-DSA-87")
+	}
+
+	hwResp, err := SignJWTAssertion(req, enclavePriv)
+	if err != nil {
+		return nil, err
+	}
+
+	pqcPub := pqcPriv.PublicKey()
+	pqcKeyID := ComputeMLDSA87KeyID(pqcPub)
+	pqcPubB64 := base64URLEncode(pqcPub.Bytes())
+
+	signingInput := compositeSigningInput(hwResp, pqcKeyID, pqcPubB64)
+	pqcSig, err := pqcPriv.Sign(nil, signingInput, nil)
+	if err != nil {
+		return nil, fmt.Errorf("assertion: ML-DSA-87 composite wrap failed: %w", err)
+	}
+
+	return &CompositeAssertionEnvelope{
+		Version:           CompositeAssertionVersion,
+		Algorithm:         CompositeAssertionAlg,
+		HardwareAssertion: hwResp,
+		PQCKeyID:          pqcKeyID,
+		PQCPublicKey:      pqcPubB64,
+		PQCSignature:      base64URLEncode(pqcSig),
+	}, nil
+}
+
+// VerifyCompositeAssertion enforces strict AND-verification of BOTH the ML-DSA-87 outer
+// signature and the inner hardware Secure Enclave P-256 assertion (preventing stripping/downgrade).
+func VerifyCompositeAssertion(env *CompositeAssertionEnvelope, enclavePub *ecdsa.PublicKey, pqcPub *mldsa.PublicKey, expectedAud string) (map[string]any, error) {
+	if env == nil || env.HardwareAssertion == nil {
+		return nil, errors.New("assertion: composite envelope or inner hardware assertion is nil")
+	}
+	if env.Version != CompositeAssertionVersion || env.Algorithm != CompositeAssertionAlg {
+		return nil, fmt.Errorf("assertion: unsupported composite envelope %q / %q", env.Version, env.Algorithm)
+	}
+	if enclavePub == nil {
+		return nil, errors.New("assertion: hardware enclave verification key is nil")
+	}
+	if enclavePub.Curve != elliptic.P256() {
+		return nil, errors.New("assertion: hardware enclave verification key must use ECDSA P-256")
+	}
+	if pqcPub == nil {
+		return nil, errors.New("assertion: ML-DSA-87 verification key is nil")
+	}
+	if pqcPub.Parameters() != mldsa.MLDSA87() {
+		return nil, errors.New("assertion: verification key must use ML-DSA-87")
+	}
+	if strings.ContainsAny(env.PQCSignature, "\r\n") {
+		return nil, errors.New("assertion: composite ML-DSA-87 signature contains line breaks")
+	}
+
+	expectedPQCKeyID := ComputeMLDSA87KeyID(pqcPub)
+	expectedPQCPubB64 := base64URLEncode(pqcPub.Bytes())
+	if env.PQCKeyID != expectedPQCKeyID {
+		return nil, errors.New("assertion: composite PQC key ID does not match verification key")
+	}
+	if env.PQCPublicKey != expectedPQCPubB64 {
+		return nil, errors.New("assertion: composite PQC public key does not match verification key")
+	}
+
+	sigBytes, err := base64URLDecode(env.PQCSignature)
+	if err != nil || len(sigBytes) != mldsa87SignatureSize {
+		return nil, errors.New("assertion: invalid composite ML-DSA-87 signature length")
+	}
+	signingInput := compositeSigningInput(env.HardwareAssertion, env.PQCKeyID, env.PQCPublicKey)
+	if err := mldsa.Verify(pqcPub, signingInput, sigBytes, nil); err != nil {
+		return nil, errors.New("assertion: composite ML-DSA-87 outer signature verification failed")
+	}
+
+	return VerifyJWTAssertion(env.HardwareAssertion.AssertionToken, enclavePub, expectedAud)
 }
 
 // SignJWTAssertion creates an RFC 7523 JWT signed with an ECDSA P-256 private key.
@@ -95,6 +234,9 @@ func SignJWTAssertion(req ClientAssertionRequest, priv *ecdsa.PrivateKey) (*Clie
 	}
 	if priv == nil {
 		return nil, errors.New("assertion: private key is nil")
+	}
+	if priv.Curve != elliptic.P256() {
+		return nil, errors.New("assertion: ES256 requires an ECDSA P-256 private key")
 	}
 
 	validity := req.Validity
@@ -180,6 +322,12 @@ func SignJWTAssertion(req ClientAssertionRequest, priv *ecdsa.PrivateKey) (*Clie
 
 // VerifyJWTAssertion validates the signature, audience, and expiration of a client assertion.
 func VerifyJWTAssertion(tokenStr string, pub *ecdsa.PublicKey, expectedAud string) (map[string]any, error) {
+	if pub == nil {
+		return nil, errors.New("assertion: public key is nil")
+	}
+	if pub.Curve != elliptic.P256() {
+		return nil, errors.New("assertion: ES256 verification requires an ECDSA P-256 public key")
+	}
 	parts := strings.Split(tokenStr, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("assertion: invalid JWT structure (expected 3 parts)")
@@ -254,6 +402,9 @@ func SynthesizeWebAuthnAssertion(req ClientAssertionRequest, priv *ecdsa.Private
 	if priv == nil {
 		return nil, errors.New("webauthn: private key is nil")
 	}
+	if priv.Curve != elliptic.P256() {
+		return nil, errors.New("webauthn: ES256 requires an ECDSA P-256 private key")
+	}
 
 	validity := req.Validity
 	if validity <= 0 {
@@ -325,7 +476,7 @@ func SynthesizeWebAuthnAssertion(req ClientAssertionRequest, priv *ecdsa.Private
 }
 
 // SessionAmortizer allows N=8 parallel subagents to derive independent assertion keys
-// in memory using HKDF-SHA256 from a single initial hardware Touch ID authorization.
+// in memory using HKDF-SHA512 from a single initial hardware Touch ID authorization.
 type SessionAmortizer struct {
 	mu           sync.RWMutex
 	masterSecret []byte
@@ -340,7 +491,7 @@ func NewSessionAmortizer(masterSecret []byte, validity time.Duration) *SessionAm
 	}
 }
 
-// DeriveSubagentKey derives an isolated ECDSA P-256 private key for a child subagent.
+// DeriveSubagentKey derives an isolated ECDSA P-256 private key for a child subagent using HKDF-SHA512.
 func (a *SessionAmortizer) DeriveSubagentKey(subagentID string) (*ecdsa.PrivateKey, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -349,14 +500,15 @@ func (a *SessionAmortizer) DeriveSubagentKey(subagentID string) (*ecdsa.PrivateK
 		return nil, errors.New("assertion: master biometric session ticket has expired")
 	}
 
-	// Deterministic key derivation via HKDF-SHA256
-	info := []byte("locksmith.assertion.subagent.key." + subagentID)
-	hkdfReader := hkdf.New(sha256.New, a.masterSecret, nil, info)
+	// Deterministic key derivation via HKDF-SHA512
+	info := []byte("locksmith.assertion.subagent.key.v2." + subagentID)
+	hkdfReader := hkdf.New(sha512.New, a.masterSecret, nil, info)
 
 	// Derive 32-byte scalar D for P-256
 	dBytes := make([]byte, 32)
+	defer clear(dBytes)
 	if _, err := io.ReadFull(hkdfReader, dBytes); err != nil {
-		return nil, fmt.Errorf("assertion: HKDF key derivation failed: %w", err)
+		return nil, fmt.Errorf("assertion: HKDF-SHA512 key derivation failed: %w", err)
 	}
 
 	curve := elliptic.P256()
@@ -373,5 +525,31 @@ func (a *SessionAmortizer) DeriveSubagentKey(subagentID string) (*ecdsa.PrivateK
 	priv.D = d
 	priv.X, priv.Y = curve.ScalarBaseMult(d.Bytes())
 
+	return priv, nil
+}
+
+// DeriveSubagentMLDSA87Key derives an isolated FIPS 204 ML-DSA-87 private key for a child
+// subagent via HKDF-SHA512 without triggering additional hardware Touch ID prompts under N=8.
+func (a *SessionAmortizer) DeriveSubagentMLDSA87Key(subagentID string) (*mldsa.PrivateKey, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	if time.Now().UTC().After(a.expiresAt) {
+		return nil, errors.New("assertion: master biometric session ticket has expired")
+	}
+
+	info := []byte("locksmith.assertion.subagent.mldsa87.v1." + subagentID)
+	hkdfReader := hkdf.New(sha512.New, a.masterSecret, nil, info)
+
+	seed := make([]byte, 32)
+	defer clear(seed)
+	if _, err := io.ReadFull(hkdfReader, seed); err != nil {
+		return nil, fmt.Errorf("assertion: HKDF-SHA512 ML-DSA-87 seed derivation failed: %w", err)
+	}
+
+	priv, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
+	if err != nil {
+		return nil, fmt.Errorf("assertion: instantiate derived ML-DSA-87 key: %w", err)
+	}
 	return priv, nil
 }

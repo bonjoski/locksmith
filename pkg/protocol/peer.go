@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -9,8 +10,24 @@ import (
 	"os"
 )
 
-// HashFile returns the SHA-256 hash of an executable binary at path.
+// HashFile returns the SHA-512 hash of an executable binary at path formatted as sha512:<128-hex>.
 func HashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("peer: failed to open binary %q: %w", path, err)
+	}
+	defer f.Close()
+
+	h := sha512.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("peer: failed to read binary %q: %w", path, err)
+	}
+	return "sha512:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashFileSHA256 returns the legacy SHA-256 hash of an executable binary formatted as sha256:<64-hex>.
+// Used strictly for fail-closed backward compatibility with pre-v3.6.0 sha256: binary access rules.
+func HashFileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("peer: failed to open binary %q: %w", path, err)

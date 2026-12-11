@@ -4,8 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,7 +141,7 @@ func TestAdversarial_LCK02_DiskCacheBoundaryAndAtomicWrite(t *testing.T) {
 	assertLCK02ConcurrentAtomic(t, dc, cacheDir)
 }
 
-func assertLCK03UnauthAndStepUp(t *testing.T, sendJSON func(map[string]any) []byte, priv ed25519.PrivateKey) string {
+func assertLCK03UnauthAndStepUp(t *testing.T, sendJSON func(map[string]any) []byte, priv *mldsa.PrivateKey) string {
 	t.Helper()
 	// 1. Unauthenticated create_session MUST be DENIED.
 	unauthResp := sendJSON(map[string]any{
@@ -253,7 +252,7 @@ func makeJSONSocketSender(t *testing.T, sockPath string) func(map[string]any) []
 	}
 }
 
-func startLCK03Daemon(t *testing.T, lm *LeaseManager, sockPath string, pub ed25519.PublicKey) func() {
+func startLCK03Daemon(t *testing.T, lm *LeaseManager, sockPath string, pub *mldsa.PublicKey) func() {
 	t.Helper()
 	server := NewDaemonServer(lm, sockPath)
 	server.StepUpPublicKey = pub
@@ -299,10 +298,11 @@ func TestAdversarial_LCK03_SessionTicketRedactionAndStepUpGate(t *testing.T) {
 	lm := NewLeaseManager(store)
 	defer lm.Close()
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		t.Fatalf("ed25519 keygen: %v", err)
+		t.Fatalf("ML-DSA-87 keygen: %v", err)
 	}
+	pub := priv.PublicKey()
 
 	sockDir := "/tmp"
 	if runtime.GOOS == "windows" {
@@ -589,5 +589,54 @@ func TestAdversarial_LCK06_ColdCacheSingleflightCoalescing(t *testing.T) {
 		if string(results[i]) != "coalesced-touchid-secret-value" {
 			t.Fatalf("CRITICAL (LCK-06): zeroizing caller 0 buffer corrupted caller %d buffer!", i)
 		}
+	}
+}
+
+func TestBinaryAccess_RealExeHashes(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sha512Hash, err := protocol.HashFile(exePath)
+	if err != nil {
+		t.Fatalf("protocol.HashFile: %v", err)
+	}
+	sha256Hash, err := protocol.HashFileSHA256(exePath)
+	if err != nil {
+		t.Fatalf("protocol.HashFileSHA256: %v", err)
+	}
+	rawSHA256 := sha256Hash[len("sha256:"):]
+
+	// 1. Real peer providing sha512: ExeHash MUST still be denied by legacy sha256: and bare 64-hex DenyBinaries rules.
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, nil, []string{sha256Hash}); err == nil {
+		t.Fatal("CRITICAL: legacy sha256: DenyBinaries rule failed open against real binary with sha512 ExeHash")
+	}
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, nil, []string{rawSHA256}); err == nil {
+		t.Fatal("CRITICAL: legacy 64-hex DenyBinaries rule failed open against real binary with sha512 ExeHash")
+	}
+
+	// 2. Real peer providing sha512: ExeHash MUST succeed against legacy sha256: and bare 64-hex AllowBinaries rules.
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, []string{sha256Hash}, nil); err != nil {
+		t.Fatalf("expected legacy sha256: AllowBinaries rule to match real binary, got: %v", err)
+	}
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, []string{rawSHA256}, nil); err != nil {
+		t.Fatalf("expected legacy 64-hex AllowBinaries rule to match real binary, got: %v", err)
+	}
+
+	// 3. Real peer MUST match native sha512: DenyBinaries and AllowBinaries rules.
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, nil, []string{sha512Hash}); err == nil {
+		t.Fatal("expected sha512: DenyBinaries rule to deny real binary")
+	}
+	if err := CheckBinaryAccessForExecutable(exePath, sha512Hash, []string{sha512Hash}, nil); err != nil {
+		t.Fatalf("expected sha512: AllowBinaries rule to allow real binary, got: %v", err)
+	}
+
+	// 4. Unreadable executable path with hash-based DenyBinaries rule MUST fail closed (never fail open).
+	missingPath := filepath.Join(t.TempDir(), "nonexistent-binary")
+	if err := CheckBinaryAccessForExecutable(missingPath, "", nil, []string{sha512Hash}); err == nil {
+		t.Fatal("CRITICAL: hash-based DenyBinaries rule failed open when executable could not be hashed")
+	}
+	if err := CheckBinaryAccessForExecutable(missingPath, "", nil, []string{sha256Hash}); err == nil {
+		t.Fatal("CRITICAL: legacy sha256: DenyBinaries rule failed open when executable could not be hashed")
 	}
 }

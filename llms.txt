@@ -1,16 +1,16 @@
-# Locksmith (v3.5.6)
+# Locksmith (v3.6.0)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
 ## Core Capabilities
 - Native Hardware Biometrics: Bridges developer and agent workflows with Apple Secure Enclave (Touch ID / Apple Watch), Windows Hello, and Linux TPM2/Secret Service.
-- Sovereign SPIFFE CA & Workload API: Issues short-lived dual-root X.509 SVIDs (ECDSA + ML-DSA-65, `spiffe://bonjoski/agent/...`) for mTLS mutual authentication between autonomous agents and proxies via `locksmith ca`.
+- Sovereign SPIFFE CA & Workload API: Issues short-lived dual-root X.509 SVIDs (ECDSA P-384 + ML-DSA-87, `spiffe://bonjoski/agent/...`) for mTLS mutual authentication between autonomous agents and proxies via `locksmith ca`.
 - Zero-Exposure UB-MCP-v1 Server: Exposes `locksmith_checkout_lease` (opaque single-use `lease_id` handles with zero raw secret bytes in LLM context), `locksmith_list_secrets` (key names only), and `locksmith_get_secret` (disabled by default for agents with `exit_code: 40`; opt-in via `--allow-raw-agent-secrets`).
 - Ephemeral Execution Injection: In-memory FD-3 slicing (`locksmith slice` / `locksmith run --slice`) leaves zero plaintext in process environment tables; `locksmith run`, `locksmith exec`, `locksmith env`, and `summon-locksmith` inject into process environments when required.
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
 - UB-CLI-v2 Global Ergonomics: Persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` (deterministic exit `82` with live fix-forward hints) across all commands.
 
-## CLI Reference (Grouped — v3.5.6)
+## CLI Reference (Grouped — v3.6.0)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
@@ -35,7 +35,7 @@
 - `locksmith kube-token <cluster>`: [Agent-Safe] Emit Kubernetes `ExecCredential` JSON from Locksmith.
 
 ### 4. Identity, CA & Leases
-- `locksmith ca <init|issue|trust|status|container-export|derive-bridge-token|serve-spiffe>`: [Human-Interactive] Sovereign Dual-Root CA (ECDSA + ML-DSA-65) and SPIFFE Workload API server.
+- `locksmith ca <init|issue|trust|status|container-export|derive-bridge-token|serve-spiffe>`: [Human-Interactive] Sovereign Dual-Root CA (ECDSA P-384 + ML-DSA-87) and SPIFFE Workload API server.
 - `locksmith daemon [start|status|health|stop|gc] [--json]`: [Agent-Safe] Run or manage the resident Ephemeral Lease Manager daemon (read-only status/health probes, authenticated stop, and `Lstat`/`ModeSocket`/`0600`/`flock`-guarded stale socket GC).
 - `locksmith rotate [key|--all]`: [Human-Interactive] Rotate secrets using configured in-process Go rotators.
 - `locksmith sign-assertion`: [Agent-Safe] Synthesize hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertions.

@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -428,9 +428,9 @@ func validateInitConfig() ([]*net.IPNet, error) {
 
 var caInitCmd = &cobra.Command{
 	Use:   "init",
-	Short: "Initialize the sovereign Dual-Root Certificate Authority (ECDSA + ML-DSA-65)",
-	Long: `Generate a new self-signed Dual-Root Certificate Authority (CA) combining classical ECDSA
-and Post-Quantum ML-DSA-65 (NIST FIPS 204).
+	Short: "Initialize the sovereign Dual-Root Certificate Authority (ECDSA P-384 + ML-DSA-87)",
+	Long: `Generate a new self-signed Dual-Root Certificate Authority (CA) combining classical ECDSA P-384
+and Post-Quantum ML-DSA-87 (NIST FIPS 204 Level 5).
 The Root CA private keys are securely sealed inside your platform enclave (macOS Keychain with Touch ID).
 The public classical certificate is exported to ~/.locksmith/ca/root-ca.crt (trusted by macOS Keychain).
 The public post-quantum certificate is exported to ~/.locksmith/ca/root-ca-pqc.crt.
@@ -543,19 +543,19 @@ Use --trust to automatically install the classical Root CA into the macOS system
 			}
 		}
 
-		classicalFingerprint := sha256.Sum256(newCA.Certificate.Raw)
+		classicalFingerprint := sha512.Sum512(newCA.Certificate.Raw)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "💎 Successfully initialized Sovereign Dual-Root CA:\n")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   1. Classical Root (ECDSA P-256):\n")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   1. Classical Root (ECDSA P-384 / CNSA 1.0 Fallback):\n")
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Subject:     %s\n", newCA.Certificate.Subject.CommonName)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Valid Until: %s (%d days)\n", newCA.Certificate.NotAfter.Format(time.RFC822), caDays)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Fingerprint: %X\n", classicalFingerprint)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Cert Path:   %s\n", rootCertPath)
 
 		if newCA.PQCCertificate != nil {
-			pqcFingerprint := sha256.Sum256(newCA.PQCCertificate.Raw)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   2. Post-Quantum Root (ML-DSA-65 / NIST FIPS 204):\n")
+			pqcFingerprint := sha512.Sum512(newCA.PQCCertificate.Raw)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   2. Post-Quantum Root (ML-DSA-87 / NIST FIPS 204):\n")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Subject:     %s\n", newCA.PQCCertificate.Subject.CommonName)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Algorithm:   ML-DSA-65 (Lattice-based Dilithium)\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Algorithm:   ML-DSA-87 (FIPS 204 Level 5)\n")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Fingerprint: %X\n", pqcFingerprint)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Cert Path:   %s\n", pqcCertPath)
 		}
@@ -580,9 +580,9 @@ Use --trust to automatically install the classical Root CA into the macOS system
 
 var caIssueCmd = &cobra.Command{
 	Use:   "issue",
-	Short: "Issue dual TLS server, client, or ephemeral SPIFFE SVID certificates (ECDSA + ML-DSA-65) signed by the Root CA",
+	Short: "Issue dual TLS server, client, or ephemeral SPIFFE SVID certificates (ECDSA P-384 + ML-DSA-87) signed by the Root CA",
 	Long: `Generate and sign X.509 certificates using the sovereign Dual-Root CA.
-Produces both classical ECDSA and post-quantum ML-DSA-65 certificates.
+Produces both classical ECDSA P-384 and post-quantum ML-DSA-87 certificates.
 Defaults to generating server certificates for 127.0.0.1 and localhost.
 Use --client to issue mTLS agent authentication certificates.
 Use --spiffe to issue short-lived ephemeral SPIFFE X.509-SVIDs (with --ttl).`,
@@ -701,7 +701,7 @@ Use --spiffe to issue short-lived ephemeral SPIFFE X.509-SVIDs (with --ttl).`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Classical Cert:     %s\n", outCert)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Classical Key:      %s\n", outKey)
 		if len(bundle.PQCCertPEM) > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Post-Quantum Cert:  %s (ML-DSA-65)\n", pqcCertPath)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Post-Quantum Cert:  %s (ML-DSA-87)\n", pqcCertPath)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Post-Quantum Key:   %s\n", pqcKeyPath)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Dual Bundle:        %s\n", dualCertPath)
@@ -760,9 +760,9 @@ var caStatusCmd = &cobra.Command{
 			return err
 		}
 
-		classicalFingerprint := sha256.Sum256(rootCA.Certificate.Raw)
+		classicalFingerprint := sha512.Sum512(rootCA.Certificate.Raw)
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "💎 Sovereign Dual-Root Certificate Authority Status:")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   1. Classical Root (ECDSA P-256):\n")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   1. Classical Root (ECDSA P-384 / CNSA 1.0 Fallback):\n")
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Common Name:  %s\n", rootCA.Certificate.Subject.CommonName)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Organization: %s\n", strings.Join(rootCA.Certificate.Subject.Organization, ", "))
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Valid From:   %s\n", rootCA.Certificate.NotBefore.Format(time.RFC822))
@@ -771,10 +771,11 @@ var caStatusCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Cert Path:    %s\n", filepath.Join(getDefaultCADir(), "root-ca.crt"))
 
 		if rootCA.PQCCertificate != nil {
-			pqcFingerprint := sha256.Sum256(rootCA.PQCCertificate.Raw)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   2. Post-Quantum Root (ML-DSA-65 / NIST FIPS 204):\n")
+			pqcFingerprint := sha512.Sum512(rootCA.PQCCertificate.Raw)
+			pqcAlg := rootCA.PQCCertificate.SignatureAlgorithm.String()
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   2. Post-Quantum Root (%s / NIST FIPS 204):\n", pqcAlg)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Common Name:  %s\n", rootCA.PQCCertificate.Subject.CommonName)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Algorithm:    ML-DSA-65\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Algorithm:    %s\n", pqcAlg)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Fingerprint:  %X\n", pqcFingerprint)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "      Cert Path:    %s\n", filepath.Join(getDefaultCADir(), "root-ca-pqc.crt"))
 		}
@@ -930,9 +931,9 @@ func persistBridgeKeyToDisk(cmd *cobra.Command, ws *spiffe.WorkloadServer, caDir
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Failed writing bridge key to %s: %v\n", keyPath, err)
 		return
 	}
-	keyFp := sha256.Sum256(ws.BridgeKey())
+	keyFp := sha512.Sum512(ws.BridgeKey())
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  SECURITY WARNING: Bridge master key written to unsealed disk storage (%s).\n", keyPath)
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Bridge Key:   Saved to %s (SHA-256: %x...)\n", keyPath, keyFp[:6])
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Bridge Key:   Saved to %s (SHA-512: %x...)\n", keyPath, keyFp[:6])
 }
 
 func persistBridgeTokensToDisk(cmd *cobra.Command, ws *spiffe.WorkloadServer, caDir string, allowedCIDs []uint32, allowUnsealed bool) {
@@ -944,8 +945,8 @@ func persistBridgeTokensToDisk(cmd *cobra.Command, ws *spiffe.WorkloadServer, ca
 		if err := writeKeyFileAtomic(tokenPath, []byte(ws.BridgeToken()+"\n"), 0600); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Failed writing bridge token to %s: %v\n", tokenPath, err)
 		} else {
-			tokenFp := sha256.Sum256([]byte(ws.BridgeToken()))
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Bridge Token: Saved to %s (SHA-256: %x...)\n", tokenPath, tokenFp[:6])
+			tokenFp := sha512.Sum512([]byte(ws.BridgeToken()))
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Bridge Token: Saved to %s (SHA-512: %x...)\n", tokenPath, tokenFp[:6])
 		}
 	}
 	for _, cid := range allowedCIDs {
@@ -985,7 +986,7 @@ func saveAndLogBridgeSecrets(cmd *cobra.Command, ws *spiffe.WorkloadServer, allo
 var caDeriveBridgeTokenCmd = &cobra.Command{
 	Use:   "derive-bridge-token",
 	Short: "Derive an authoritative bridge authentication token for a microVM CID",
-	Long: `Derive a domain-separated bridge token for an Aegisbox microVM CID using HMAC-SHA256.
+	Long: `Derive a domain-separated bridge token for an Aegisbox microVM CID using HMAC-SHA512.
 Enables dynamic provisioning of subagent microVMs without restarting the SPIFFE daemon.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if caDeriveCID < 3 {

@@ -163,7 +163,7 @@ func (c *CA) IssueSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err error)
 		return nil, nil, err
 	}
 
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	privKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate ephemeral private key: %w", err)
 	}
@@ -211,6 +211,7 @@ func (c *CA) IssueSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err error)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal ephemeral private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "EC PRIVATE KEY",
 		Bytes: keyDER,
@@ -219,10 +220,10 @@ func (c *CA) IssueSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err error)
 	return certPEM, keyPEM, nil
 }
 
-// IssuePQCSVID generates a short-lived post-quantum ML-DSA-65 X.509-SVID signed by the Post-Quantum Root CA.
+// IssuePQCSVID generates a short-lived post-quantum ML-DSA-87 X.509-SVID signed by the Post-Quantum Root CA.
 func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err error) {
 	if c.PQCCertificate == nil || c.PQCPrivateKey == nil {
-		return nil, nil, errors.New("post-quantum ML-DSA-65 CA is not initialized")
+		return nil, nil, errors.New("post-quantum ML-DSA-87 CA is not initialized")
 	}
 
 	ttl, skewPad, err := validateSVIDProfile(profile)
@@ -234,12 +235,15 @@ func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err err
 		return nil, nil, err
 	}
 
-	srvKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	srvKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate ephemeral ML-DSA-65 key: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate ephemeral ML-DSA-87 key: %w", err)
 	}
-	if err := paranoid.CheckMLDSA65PrivateKey(srvKey.Bytes()); err != nil {
-		return nil, nil, fmt.Errorf("generated ephemeral PQC SVID private key failed paranoid verification: %w", err)
+	srvSeed := srvKey.Bytes()
+	srvCheckErr := paranoid.CheckMLDSA87PrivateKey(srvSeed)
+	clear(srvSeed)
+	if srvCheckErr != nil {
+		return nil, nil, fmt.Errorf("generated ephemeral PQC SVID private key failed paranoid verification: %w", srvCheckErr)
 	}
 
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
@@ -250,6 +254,11 @@ func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err err
 
 	dnsNames, ipAddresses := parseHosts(profile.Hosts)
 	now := time.Now()
+
+	sigAlg, err := pqcSignatureAlgorithm(c.PQCPrivateKey)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
@@ -266,7 +275,7 @@ func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err err
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-		SignatureAlgorithm:    x509.MLDSA65,
+		SignatureAlgorithm:    sigAlg,
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, c.PQCCertificate, srvKey.Public(), c.PQCPrivateKey)
@@ -283,6 +292,7 @@ func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err err
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal ephemeral PQC private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: keyDER,
@@ -291,7 +301,7 @@ func (c *CA) IssuePQCSVID(profile *SVIDProfile) (certPEM, keyPEM []byte, err err
 	return certPEM, keyPEM, nil
 }
 
-// IssueDualSVID signs both classical ECDSA and post-quantum ML-DSA-65 SVID certificates.
+// IssueDualSVID signs both classical ECDSA P-384 and post-quantum ML-DSA-87 SVID certificates.
 func (c *CA) IssueDualSVID(profile *SVIDProfile) (*IssuedCertBundle, error) {
 	classicalCertPEM, classicalKeyPEM, err := c.IssueSVID(profile)
 	if err != nil {
@@ -306,11 +316,12 @@ func (c *CA) IssueDualSVID(profile *SVIDProfile) (*IssuedCertBundle, error) {
 
 	if c.PQCCertificate != nil && c.PQCPrivateKey != nil {
 		pqcCertPEM, pqcKeyPEM, err := c.IssuePQCSVID(profile)
-		if err == nil {
-			bundle.PQCCertPEM = pqcCertPEM
-			bundle.PQCKeyPEM = pqcKeyPEM
-			bundle.DualCertPEM = append(append([]byte(nil), classicalCertPEM...), pqcCertPEM...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to issue PQC SVID certificate: %w", err)
 		}
+		bundle.PQCCertPEM = pqcCertPEM
+		bundle.PQCKeyPEM = pqcKeyPEM
+		bundle.DualCertPEM = append(append([]byte(nil), classicalCertPEM...), pqcCertPEM...)
 	}
 
 	return bundle, nil

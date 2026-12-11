@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -101,13 +101,17 @@ Non-interactive read-only / lifecycle modes (zero Touch ID prompts, zero secret 
 
 		// Verification mode
 		if stepUpVerify != "" {
-			var pubKey ed25519.PublicKey
+			var pubKey *mldsa.PublicKey
 			if stepUpPubKey != "" {
 				pubBytes, err := base64.RawURLEncoding.DecodeString(stepUpPubKey)
 				if err != nil {
 					return fmt.Errorf("invalid base64url public key: %w", err)
 				}
-				pubKey = ed25519.PublicKey(pubBytes)
+				pk, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pubBytes)
+				if err != nil {
+					return fmt.Errorf("invalid ML-DSA-87 public key: %w", err)
+				}
+				pubKey = pk
 			} else {
 				var err error
 				pubKey, err = stepup.GetAttestationPublicKey()

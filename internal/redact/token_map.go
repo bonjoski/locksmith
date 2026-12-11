@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"runtime"
@@ -17,9 +17,9 @@ import (
 // deduplication keys) so Zeroize() overwrites secret bytes in place on the heap.
 type TokenMap struct {
 	mu           sync.RWMutex
-	hmacKey      [32]byte
+	hmacKey      [64]byte
 	refToSecret  map[string][]byte
-	digestToRef  map[[32]byte]string
+	digestToRef  map[[64]byte]string
 	namedSecrets map[string]string
 }
 
@@ -27,7 +27,7 @@ type TokenMap struct {
 func NewTokenMap() *TokenMap {
 	tm := &TokenMap{
 		refToSecret:  make(map[string][]byte),
-		digestToRef:  make(map[[32]byte]string),
+		digestToRef:  make(map[[64]byte]string),
 		namedSecrets: make(map[string]string),
 	}
 	if _, err := rand.Read(tm.hmacKey[:]); err != nil {
@@ -36,12 +36,12 @@ func NewTokenMap() *TokenMap {
 	return tm
 }
 
-func (tm *TokenMap) computeDigest(secret []byte) [32]byte {
-	mac := hmac.New(sha256.New, tm.hmacKey[:])
+func (tm *TokenMap) computeDigest(secret []byte) [64]byte {
+	mac := hmac.New(sha512.New, tm.hmacKey[:])
 	if _, err := mac.Write(secret); err != nil {
 		panic("redact: hmac write failed: " + err.Error())
 	}
-	var out [32]byte
+	var out [64]byte
 	copy(out[:], mac.Sum(nil))
 	return out
 }

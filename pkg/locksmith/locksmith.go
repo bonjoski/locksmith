@@ -110,10 +110,10 @@ func NewWithOptions(opts Options) (*Locksmith, error) {
 		return nil, fmt.Errorf("failed to derive master key: %w", err)
 	}
 
-	// 2. Derive legacy master key for transparent auto-migration of existing cache entries
-	legacyKey, _ := deriveLegacyMasterKey()
+	// 2. Derive legacy master keys (v2 HKDF-SHA256, v1 SHA-256) for transparent auto-migration
+	legacyKeys := deriveLegacyMasterKeys()
 
-	cache, err := NewDiskCacheWithLegacy(masterKey, legacyKey)
+	cache, err := NewDiskCacheWithLegacyKeys(masterKey, legacyKeys)
 	if err != nil {
 		return nil, err
 	}

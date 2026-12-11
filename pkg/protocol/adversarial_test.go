@@ -182,8 +182,8 @@ func assertLCK04PeerFields(t *testing.T, peer *protocol.PeerCredentials) {
 	if !strings.HasPrefix(peer.ExePath, "/") {
 		t.Fatalf("CRITICAL (LCK-04): expected absolute kernel executable path, got %q", peer.ExePath)
 	}
-	if !strings.HasPrefix(peer.ExeHash, "sha256:") || len(peer.ExeHash) != len("sha256:")+64 {
-		t.Fatalf("CRITICAL (LCK-04): expected valid sha256 ExeHash, got %q", peer.ExeHash)
+	if !strings.HasPrefix(peer.ExeHash, "sha512:") || len(peer.ExeHash) != len("sha512:")+128 {
+		t.Fatalf("CRITICAL (LCK-04): expected valid sha512 ExeHash, got %q", peer.ExeHash)
 	}
 }
 

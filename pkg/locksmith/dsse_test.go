@@ -2,7 +2,7 @@ package locksmith
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -93,7 +93,7 @@ func TestDaemon_ActionSignDSSEAmortized(t *testing.T) {
 	assertMalformedDSSERequestsDenied(t, sockPath, sessionID, pae1)
 }
 
-func signAndVerifyDSSE(t *testing.T, sockPath, sessionID, wantKeyID string, pae []byte) (protocol.SignDSSEResponse, ed25519.PublicKey) {
+func signAndVerifyDSSE(t *testing.T, sockPath, sessionID, wantKeyID string, pae []byte) (protocol.SignDSSEResponse, *mldsa.PublicKey) {
 	t.Helper()
 	var resp protocol.SignDSSEResponse
 	sendDaemonJSON(t, sockPath, &protocol.SignDSSERequest{
@@ -104,17 +104,30 @@ func signAndVerifyDSSE(t *testing.T, sockPath, sessionID, wantKeyID string, pae 
 		t.Fatalf("unexpected sign_dsse response: %+v", resp)
 	}
 	pubBytes, err := base64.StdEncoding.DecodeString(resp.PubKeyB64)
-	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
-		t.Fatalf("invalid pubkey_b64: err=%v len=%d", err, len(pubBytes))
+	if err != nil || len(pubBytes) != 2592 {
+		t.Fatalf("invalid ML-DSA-87 pubkey_b64: err=%v len=%d", err, len(pubBytes))
+	}
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pubBytes)
+	if err != nil {
+		t.Fatalf("parse ML-DSA-87 pubkey: %v", err)
+	}
+	if pub == nil {
+		t.Fatal("nil ML-DSA-87 pubkey")
+	}
+	if pub.Parameters() != mldsa.MLDSA87() {
+		t.Fatalf("expected ML-DSA-87 parameters")
 	}
 	sigBytes, err := base64.StdEncoding.DecodeString(resp.SigB64)
-	if err != nil || len(sigBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(pubBytes), pae, sigBytes) {
-		t.Fatalf("DSSE signature verification failed: err=%v", err)
+	if err != nil || len(sigBytes) != 4627 {
+		t.Fatalf("invalid ML-DSA-87 signature: err=%v len=%d", err, len(sigBytes))
 	}
-	return resp, ed25519.PublicKey(pubBytes)
+	if err := mldsa.Verify(pub, pae, sigBytes, nil); err != nil {
+		t.Fatalf("ML-DSA-87 DSSE signature verification failed: %v", err)
+	}
+	return resp, pub
 }
 
-func assertSessionPubKeyMatches(t *testing.T, sockPath, sessionID, wantKeyID, wantPubB64 string, _ ed25519.PublicKey) {
+func assertSessionPubKeyMatches(t *testing.T, sockPath, sessionID, wantKeyID, wantPubB64 string, _ *mldsa.PublicKey) {
 	t.Helper()
 	var pubResp protocol.GetSessionPubKeyResponse
 	sendDaemonJSON(t, sockPath, &protocol.GetSessionPubKeyRequest{
@@ -133,7 +146,7 @@ func assertDistinctSessionUsesDistinctKey(t *testing.T, sockPath string, pae []b
 		SessionID: "sess_01JDX9J00DISTINCT", PAEB64: base64.StdEncoding.EncodeToString(pae),
 	}, &otherResp)
 	if otherResp.Status != protocol.StatusGranted || otherResp.PubKeyB64 == firstPubB64 {
-		t.Fatalf("distinct sessions must use distinct Ed25519 keys: %+v", otherResp)
+		t.Fatalf("distinct sessions must use distinct ML-DSA-87 keys: %+v", otherResp)
 	}
 }
 
@@ -153,6 +166,53 @@ func assertMalformedDSSERequestsDenied(t *testing.T, sockPath, sessionID string,
 			t.Errorf("bad case %d: expected DENIED without sig, got %+v", i, badResp)
 		}
 	}
+}
+
+func verifyConcurrentDSSECall(sockPath, sessionID string, workerID, iter int) (string, error) {
+	pae := []byte(fmt.Sprintf("DSSEv1 28 application/vnd.in-toto+json %d {\"w\":%d,\"i\":%d}", 13, workerID, iter))
+	conn, err := net.DialTimeout("unix", sockPath, 3*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("worker %d iter %d dial: %w", workerID, iter, err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	req := &protocol.SignDSSERequest{
+		Version:   protocol.ProtocolVersion,
+		Action:    protocol.ActionSignDSSE,
+		SessionID: sessionID,
+		PAEB64:    base64.StdEncoding.EncodeToString(pae),
+	}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return "", fmt.Errorf("worker %d iter %d encode: %w", workerID, iter, err)
+	}
+	var resp protocol.SignDSSEResponse
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return "", fmt.Errorf("worker %d iter %d decode: %w", workerID, iter, err)
+	}
+	if resp.Status != protocol.StatusGranted {
+		return "", fmt.Errorf("worker %d iter %d denied: %s", workerID, iter, resp.Error)
+	}
+	return verifyMLDSA87DSSEResponse(workerID, iter, pae, &resp)
+}
+
+func verifyMLDSA87DSSEResponse(workerID, iter int, pae []byte, resp *protocol.SignDSSEResponse) (string, error) {
+	pubBytes, err := base64.StdEncoding.DecodeString(resp.PubKeyB64)
+	if err != nil || len(pubBytes) != 2592 {
+		return "", fmt.Errorf("worker %d iter %d invalid ML-DSA-87 pubkey len=%d", workerID, iter, len(pubBytes))
+	}
+	pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pubBytes)
+	if err != nil || pub == nil || pub.Parameters() != mldsa.MLDSA87() {
+		return "", fmt.Errorf("worker %d iter %d invalid ML-DSA-87 pubkey: %w", workerID, iter, err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(resp.SigB64)
+	if err != nil || len(sig) != 4627 {
+		return "", fmt.Errorf("worker %d iter %d invalid ML-DSA-87 signature len=%d", workerID, iter, len(sig))
+	}
+	if err := mldsa.Verify(pub, pae, sig, nil); err != nil {
+		return "", fmt.Errorf("worker %d iter %d ML-DSA-87 signature verification failed", workerID, iter)
+	}
+	return resp.PubKeyB64, nil
 }
 
 func TestConcurrentDSSE_N8NoRace(t *testing.T) {
@@ -177,48 +237,13 @@ func TestConcurrentDSSE_N8NoRace(t *testing.T) {
 		go func(workerID int) {
 			defer wg.Done()
 			for i := 0; i < perWorker; i++ {
-				pae := []byte(fmt.Sprintf("DSSEv1 28 application/vnd.in-toto+json %d {\"w\":%d,\"i\":%d}", 13, workerID, i))
-				conn, err := net.DialTimeout("unix", sockPath, 3*time.Second)
+				pubB64, err := verifyConcurrentDSSECall(sockPath, sessionID, workerID, i)
 				if err != nil {
-					errCh <- fmt.Errorf("worker %d iter %d dial: %w", workerID, i, err)
-					return
-				}
-				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-				req := &protocol.SignDSSERequest{
-					Version:   protocol.ProtocolVersion,
-					Action:    protocol.ActionSignDSSE,
-					SessionID: sessionID,
-					PAEB64:    base64.StdEncoding.EncodeToString(pae),
-				}
-				if err := json.NewEncoder(conn).Encode(req); err != nil {
-					_ = conn.Close()
-					errCh <- fmt.Errorf("worker %d iter %d encode: %w", workerID, i, err)
-					return
-				}
-				var resp protocol.SignDSSEResponse
-				if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-					_ = conn.Close()
-					errCh <- fmt.Errorf("worker %d iter %d decode: %w", workerID, i, err)
-					return
-				}
-				_ = conn.Close()
-
-				if resp.Status != protocol.StatusGranted {
-					errCh <- fmt.Errorf("worker %d iter %d denied: %s", workerID, i, resp.Error)
-					return
-				}
-				pub, err := base64.StdEncoding.DecodeString(resp.PubKeyB64)
-				if err != nil || len(pub) != ed25519.PublicKeySize {
-					errCh <- fmt.Errorf("worker %d iter %d invalid pubkey", workerID, i)
-					return
-				}
-				sig, err := base64.StdEncoding.DecodeString(resp.SigB64)
-				if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), pae, sig) {
-					errCh <- fmt.Errorf("worker %d iter %d signature verification failed", workerID, i)
+					errCh <- err
 					return
 				}
 				mu.Lock()
-				pubKeys[resp.PubKeyB64] = struct{}{}
+				pubKeys[pubB64] = struct{}{}
 				mu.Unlock()
 			}
 		}(w)
@@ -245,5 +270,56 @@ func TestConcurrentDSSE_N8NoRace(t *testing.T) {
 	}
 	if _, ok := pubKeys[pubResp.PubKeyB64]; !ok {
 		t.Fatal("get_session_pubkey did not match amortized worker pubkey")
+	}
+}
+
+func TestDaemonServer_ChunkedUDS(t *testing.T) {
+	sockPath, _, stop := startTestDaemon(t, &mockSecretStore{secrets: map[string][]byte{}})
+	defer stop()
+
+	const sessionID = "sess_01JDX9J00CHUNKED"
+
+	// 24 KiB PAE payload -> ~32 KiB base64 JSON (> macOS 8 KiB SOCK_STREAM sendspace), sent in 1 KiB chunks.
+	largePAE := make([]byte, 24*1024)
+	for i := range largePAE {
+		largePAE[i] = byte('a' + (i % 26))
+	}
+	reqBytes, err := json.Marshal(&protocol.SignDSSERequest{
+		Version:   protocol.ProtocolVersion,
+		Action:    protocol.ActionSignDSSE,
+		SessionID: sessionID,
+		PAEB64:    base64.StdEncoding.EncodeToString(largePAE),
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial unix socket: %v", err)
+	}
+	defer conn.Close()
+
+	for off := 0; off < len(reqBytes); off += 1024 {
+		end := off + 1024
+		if end > len(reqBytes) {
+			end = len(reqBytes)
+		}
+		if _, err := conn.Write(reqBytes[off:end]); err != nil {
+			t.Fatalf("chunked write failed at offset %d: %v", off, err)
+		}
+		time.Sleep(1 * time.Millisecond)
+	}
+
+	var resp protocol.SignDSSEResponse
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		t.Fatalf("decode response after chunked write: %v", err)
+	}
+	if resp.Status != protocol.StatusGranted {
+		t.Fatalf("expected StatusGranted for 32 KiB chunked UDS payload, got status=%s err=%s", resp.Status, resp.Error)
+	}
+	sig, err := base64.StdEncoding.DecodeString(resp.SigB64)
+	if err != nil || len(sig) != 4627 {
+		t.Fatalf("expected 4627-byte ML-DSA-87 signature, got len=%d err=%v", len(sig), err)
 	}
 }

@@ -1,9 +1,12 @@
 package assertion
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -144,5 +147,144 @@ func TestSessionAmortizer_MultiAgentConcurrency(t *testing.T) {
 				t.Errorf("subagents %d and %d received identical keys!", i, j)
 			}
 		}
+	}
+
+	// Verify N=8 HKDF-SHA512 ML-DSA-87 subagent key derivation
+	pqcKeys := make([]*mldsa.PrivateKey, numSubagents)
+	var wg2 sync.WaitGroup
+	wg2.Add(numSubagents)
+	for i := 0; i < numSubagents; i++ {
+		idx := i
+		go func() {
+			defer wg2.Done()
+			k, err := amortizer.DeriveSubagentMLDSA87Key("pqc-worker-" + string(rune('A'+idx)))
+			if err != nil {
+				t.Errorf("DeriveSubagentMLDSA87Key(%d): %v", idx, err)
+				return
+			}
+			pqcKeys[idx] = k
+		}()
+	}
+	wg2.Wait()
+	for i := 0; i < numSubagents; i++ {
+		for j := i + 1; j < numSubagents; j++ {
+			if bytes.Equal(pqcKeys[i].PublicKey().Bytes(), pqcKeys[j].PublicKey().Bytes()) {
+				t.Errorf("subagents %d and %d received identical ML-DSA-87 keys", i, j)
+			}
+		}
+	}
+}
+
+func TestCompositeSecureEnclaveAndMLDSA87Assertion(t *testing.T) {
+	enclavePriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqcPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := ClientAssertionRequest{
+		Audience: "https://idp.example.com/oauth/v2/token",
+		Subject:  "spiffe://bonjoski.local/agent/worker-01",
+		Nonce:    "composite-nonce-99",
+		Validity: 60 * time.Second,
+	}
+
+	env, err := SignCompositeAssertion(req, enclavePriv, pqcPriv)
+	if err != nil {
+		t.Fatalf("SignCompositeAssertion: %v", err)
+	}
+	claims, err := VerifyCompositeAssertion(env, &enclavePriv.PublicKey, pqcPriv.PublicKey(), req.Audience)
+	if err != nil {
+		t.Fatalf("VerifyCompositeAssertion: %v", err)
+	}
+	if claims["sub"] != req.Subject {
+		t.Fatalf("unexpected subject: %v", claims["sub"])
+	}
+
+	// Stripping / tampering ML-DSA-87 outer sig MUST fail closed (strict AND semantics)
+	wrongPQC, _ := mldsa.GenerateKey(mldsa.MLDSA87())
+	if _, err := VerifyCompositeAssertion(env, &enclavePriv.PublicKey, wrongPQC.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected composite verification to fail closed with wrong ML-DSA-87 key")
+	}
+	// Wrong hardware Secure Enclave key MUST also fail closed
+	wrongSE, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if _, err := VerifyCompositeAssertion(env, &wrongSE.PublicKey, pqcPriv.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected composite verification to fail closed with wrong hardware enclave key")
+	}
+
+	// JSON round-trip (including ExpiresAt timezone normalization) MUST remain valid
+	rawJSON, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal composite envelope: %v", err)
+	}
+	var roundTripped CompositeAssertionEnvelope
+	if err := json.Unmarshal(rawJSON, &roundTripped); err != nil {
+		t.Fatalf("unmarshal composite envelope: %v", err)
+	}
+	roundTripped.HardwareAssertion.ExpiresAt = roundTripped.HardwareAssertion.ExpiresAt.Local()
+	if _, err := VerifyCompositeAssertion(&roundTripped, &enclavePriv.PublicKey, pqcPriv.PublicKey(), req.Audience); err != nil {
+		t.Fatalf("expected JSON round-tripped composite envelope to verify cleanly: %v", err)
+	}
+}
+
+func TestCompositeAssertion_RejectsInvalid(t *testing.T) {
+	enclavePriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqcPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ClientAssertionRequest{
+		Audience: "https://idp.example.com/oauth/v2/token",
+		Subject:  "spiffe://bonjoski.local/agent/worker-02",
+		Nonce:    "composite-nonce-100",
+		Validity: 60 * time.Second,
+	}
+	env, err := SignCompositeAssertion(req, enclavePriv, pqcPriv)
+	if err != nil {
+		t.Fatalf("SignCompositeAssertion: %v", err)
+	}
+
+	// Nil enclave public key MUST return error (never panic)
+	if _, err := VerifyCompositeAssertion(env, nil, pqcPriv.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected nil enclave public key to return error")
+	}
+	if _, err := VerifyJWTAssertion(env.HardwareAssertion.AssertionToken, nil, req.Audience); err == nil {
+		t.Fatal("expected VerifyJWTAssertion with nil public key to return error")
+	}
+
+	// Non-P-256 (e.g. P-384) keys MUST be rejected fail-closed without slice-bounds panic
+	p384Priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignCompositeAssertion(req, p384Priv, pqcPriv); err == nil {
+		t.Fatal("expected SignCompositeAssertion to reject P-384 key")
+	}
+	if _, err := SignJWTAssertion(req, p384Priv); err == nil {
+		t.Fatal("expected SignJWTAssertion to reject P-384 key")
+	}
+	if _, err := SynthesizeWebAuthnAssertion(req, p384Priv); err == nil {
+		t.Fatal("expected SynthesizeWebAuthnAssertion to reject P-384 key")
+	}
+	if _, err := VerifyCompositeAssertion(env, &p384Priv.PublicKey, pqcPriv.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected VerifyCompositeAssertion to reject P-384 key")
+	}
+
+	// Tampered PQCKeyID or PQCPublicKey MUST fail closed
+	tamperedKID := *env
+	tamperedKID.PQCKeyID = "forged-kid"
+	if _, err := VerifyCompositeAssertion(&tamperedKID, &enclavePriv.PublicKey, pqcPriv.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected tampered PQCKeyID to fail verification")
+	}
+	tamperedPub := *env
+	tamperedPub.PQCPublicKey = "forged-pub"
+	if _, err := VerifyCompositeAssertion(&tamperedPub, &enclavePriv.PublicKey, pqcPriv.PublicKey(), req.Audience); err == nil {
+		t.Fatal("expected tampered PQCPublicKey to fail verification")
 	}
 }

@@ -99,8 +99,8 @@ var doctorCmd = &cobra.Command{
 					if f.Location != "" {
 						fmt.Fprintf(out, "      Location: %s\n", f.Location)
 					}
-					if f.ValueSHA256 != "" {
-						fmt.Fprintf(out, "      SHA-256:  %s...\n", f.ValueSHA256)
+					if f.ValueSHA512 != "" {
+						fmt.Fprintf(out, "      SHA-512:  %s...\n", f.ValueSHA512)
 					}
 					fmt.Fprintf(out, "      Fix:      %s\n", f.RemediationCmd)
 				}

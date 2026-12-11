@@ -242,8 +242,8 @@ func TestIssueDualSVID_PostQuantum(t *testing.T) {
 	}
 
 	pqcCert := parseTestCertificate(t, bundle.PQCCertPEM)
-	if pqcCert.SignatureAlgorithm != x509.MLDSA65 {
-		t.Errorf("expected ML-DSA-65 signature algorithm, got: %v", pqcCert.SignatureAlgorithm)
+	if pqcCert.SignatureAlgorithm != x509.MLDSA87 {
+		t.Errorf("expected ML-DSA-87 signature algorithm, got: %v", pqcCert.SignatureAlgorithm)
 	}
 	if len(pqcCert.URIs) != 1 || pqcCert.URIs[0].String() != spiffeID.String() {
 		t.Errorf("PQC SVID missing or incorrect URI SAN: %v", pqcCert.URIs)

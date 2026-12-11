@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -121,5 +122,43 @@ func TestAppendTransparencyLog(t *testing.T) {
 	}
 	if !bytes.Contains(content, []byte("LS-TEST")) {
 		t.Errorf("log missing attestation content: %s", string(content))
+	}
+}
+
+func TestCommitPayloadPQC(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("tree 4b825dc6\nauthor Bonjo <bonjo@local>\n\nfeat: cnsa2 pqc commit")
+	armored, att, err := SignCommitPayloadMLDSA87(payload, priv, "bonjo@local")
+	if err != nil {
+		t.Fatalf("SignCommitPayloadMLDSA87: %v", err)
+	}
+	if att.Algorithm != "ML-DSA-87" || len(att.PayloadSHA512) != 128 {
+		t.Fatalf("unexpected ML-DSA-87 commit attestation: %+v", att)
+	}
+	verified, err := VerifyCommitPayloadMLDSA87(payload, armored, priv.PublicKey())
+	if err != nil {
+		t.Fatalf("VerifyCommitPayloadMLDSA87: %v", err)
+	}
+	if verified.KeyID != att.KeyID {
+		t.Fatalf("key ID mismatch: %s vs %s", verified.KeyID, att.KeyID)
+	}
+	if _, err := VerifyCommitPayloadMLDSA87(append(payload, '!'), armored, priv.PublicKey()); err == nil {
+		t.Fatal("expected tampered payload to fail ML-DSA-87 commit verification")
+	}
+}
+
+func TestSignAndVerifyCommitPayload_RejectsNonP256(t *testing.T) {
+	p384Priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SignCommitPayload([]byte("commit"), p384Priv, "dev@local"); err == nil {
+		t.Fatal("expected SignCommitPayload to reject ECDSA P-384 key without slice-bounds panic")
+	}
+	if _, err := VerifyCommitPayload([]byte("commit"), "sig", &p384Priv.PublicKey); err == nil {
+		t.Fatal("expected VerifyCommitPayload to reject ECDSA P-384 public key")
 	}
 }

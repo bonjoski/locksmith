@@ -304,3 +304,49 @@ func TestDiskCache_CorruptedCacheFile(t *testing.T) {
 		t.Error("Expected error unmarshaling invalid secret json, got nil")
 	}
 }
+
+func TestDiskCache_MigrateV2ToV3(t *testing.T) {
+	tempDir := t.TempDir()
+	machineID := "host-v2-to-v3-migration"
+	user := UserIdentity{UID: "501", Username: "bonjo", HomeDir: tempDir}
+
+	v2Key, err := DeriveLegacyV2KeyWithHKDF(machineID, user)
+	if err != nil {
+		t.Fatalf("DeriveLegacyV2KeyWithHKDF: %v", err)
+	}
+	v3Key, err := DeriveKeyWithHKDF(machineID, user)
+	if err != nil {
+		t.Fatalf("DeriveKeyWithHKDF: %v", err)
+	}
+	if bytes.Equal(v2Key, v3Key) {
+		t.Fatal("v2 HKDF-SHA256 key and v3 HKDF-SHA512 key must differ")
+	}
+
+	v2Cache := &DiskCache{Dir: tempDir, MasterKey: v2Key}
+	secretData := Secret{
+		Value:     []byte("pre-v360-cached-token"),
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := v2Cache.Set("v2-secret", secretData, time.Hour); err != nil {
+		t.Fatalf("v2Cache.Set: %v", err)
+	}
+
+	migratingCache := &DiskCache{
+		Dir:              tempDir,
+		MasterKey:        v3Key,
+		LegacyMasterKeys: [][]byte{v2Key},
+	}
+	got, err := migratingCache.Get("v2-secret")
+	if err != nil || got == nil || !bytes.Equal(got.Value, secretData.Value) {
+		t.Fatalf("expected v3 cache to decrypt and auto-migrate v2 entry, got=%+v err=%v", got, err)
+	}
+
+	// Re-encrypted file must now decrypt cleanly with v3Key alone and fail with v2Key alone.
+	v3Only := &DiskCache{Dir: tempDir, MasterKey: v3Key}
+	if got2, err := v3Only.Get("v2-secret"); err != nil || got2 == nil || !bytes.Equal(got2.Value, secretData.Value) {
+		t.Fatalf("v3Only.Get after migration failed: got=%+v err=%v", got2, err)
+	}
+	if _, err := v2Cache.Get("v2-secret"); err == nil {
+		t.Fatal("expected v2-only cache to fail after transparent migration to v3 HKDF-SHA512")
+	}
+}

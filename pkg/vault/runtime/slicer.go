@@ -11,7 +11,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -265,12 +265,12 @@ func (e *LocalAttestedEmulator) GenerateCredentials(ctx context.Context, req Wor
 	}
 
 	e.mu.RLock()
-	mac := hmac.New(sha256.New, e.SigningKey)
+	mac := hmac.New(sha512.New, e.SigningKey)
 	e.mu.RUnlock()
 	mac.Write(payloadJSON)
 	signature := mac.Sum(nil)
 
-	tokenStr := fmt.Sprintf("locksmith-attested.v1.%s.%s",
+	tokenStr := fmt.Sprintf("locksmith-attested.v2.%s.%s",
 		base64.RawURLEncoding.EncodeToString(payloadJSON),
 		base64.RawURLEncoding.EncodeToString(signature),
 	)
@@ -290,7 +290,7 @@ func (e *LocalAttestedEmulator) GenerateCredentials(ctx context.Context, req Wor
 // VerifyToken validates that an emulator-issued session token is authentic, untampered, and unexpired.
 func (e *LocalAttestedEmulator) VerifyToken(token string) (*TokenAttestation, error) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 4 || parts[0] != "locksmith-attested" || parts[1] != "v1" {
+	if len(parts) != 4 || parts[0] != "locksmith-attested" || parts[1] != "v2" {
 		return nil, fmt.Errorf("%w: invalid token header format", ErrAttestationFailed)
 	}
 
@@ -305,7 +305,7 @@ func (e *LocalAttestedEmulator) VerifyToken(token string) (*TokenAttestation, er
 	}
 
 	e.mu.RLock()
-	mac := hmac.New(sha256.New, e.SigningKey)
+	mac := hmac.New(sha512.New, e.SigningKey)
 	e.mu.RUnlock()
 	mac.Write(payloadJSON)
 	actualSig := mac.Sum(nil)

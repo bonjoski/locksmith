@@ -9,12 +9,12 @@ import (
 // MaxDSSEPAEBytes bounds the decoded PAE payload size accepted over the local daemon socket.
 const MaxDSSEPAEBytes = 64 * 1024
 
-// SessionKeyID returns the canonical SPIFFE key identifier for a session's amortized Ed25519 leaf key.
+// SessionKeyID returns the canonical SPIFFE key identifier for a session's amortized ML-DSA-87 leaf key.
 func SessionKeyID(sessionID string) string {
 	return "spiffe://bonjoski.local/session/" + sessionID
 }
 
-// SignDSSERequest requests an Ed25519 signature over DSSE Pre-Authentication Encoding (PAE) bytes
+// SignDSSERequest requests an ML-DSA-87 signature over DSSE Pre-Authentication Encoding (PAE) bytes
 // using the daemon's amortized per-session leaf key.
 type SignDSSERequest struct {
 	Version   string `json:"version"`
@@ -53,7 +53,7 @@ func (r *SignDSSERequest) Validate() ([]byte, error) {
 	return pae, nil
 }
 
-// SignDSSEResponse contains the Ed25519 signature and public key for a session's amortized leaf key.
+// SignDSSEResponse contains the ML-DSA-87 signature and public key for a session's amortized leaf key.
 type SignDSSEResponse struct {
 	Status    LeaseStatus `json:"status"`
 	KeyID     string      `json:"keyid,omitempty"`
@@ -62,7 +62,7 @@ type SignDSSEResponse struct {
 	Error     string      `json:"error,omitempty"`
 }
 
-// GetSessionPubKeyRequest requests the public key corresponding to a session's amortized Ed25519 leaf key.
+// GetSessionPubKeyRequest requests the public key corresponding to a session's amortized ML-DSA-87 leaf key.
 type GetSessionPubKeyRequest struct {
 	Version   string `json:"version"`
 	Action    Action `json:"action"`
@@ -83,7 +83,7 @@ func (r *GetSessionPubKeyRequest) Validate() error {
 	return ValidateSessionID(r.SessionID)
 }
 
-// GetSessionPubKeyResponse returns the SPIFFE key ID and base64-encoded Ed25519 public key for a session.
+// GetSessionPubKeyResponse returns the SPIFFE key ID and base64-encoded ML-DSA-87 public key for a session.
 type GetSessionPubKeyResponse struct {
 	Status    LeaseStatus `json:"status"`
 	KeyID     string      `json:"keyid,omitempty"`

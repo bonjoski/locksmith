@@ -27,7 +27,7 @@ import (
 
 const (
 	DefaultCAName         = "Bonjoski Sovereign Root CA"
-	DefaultPQCCAName      = "Bonjoski Sovereign Post-Quantum Root CA (ML-DSA-65)"
+	DefaultPQCCAName      = "Bonjoski Sovereign Post-Quantum Root CA (ML-DSA-87)"
 	DefaultCAOrganization = "Bonjoski Sovereign AI Security Fabric"
 	DefaultCAValidityDays = 3650 // 10 years
 	DefaultCertValidity   = 365  // 1 year
@@ -94,15 +94,15 @@ func (c *CA) constraintCertificate() (*x509.Certificate, error) {
 }
 
 // CA represents a dual-root Certificate Authority capable of signing both
-// classical ECDSA and post-quantum ML-DSA-65 (NIST FIPS 204) certificates.
+// classical ECDSA (NIST P-384) and post-quantum ML-DSA-87 (NIST FIPS 204) certificates.
 type CA struct {
-	// Classical Root (ECDSA P-256) - trusted by macOS Keychain, curl, browsers
+	// Classical Root (ECDSA P-384 / CNSA 1.0 transition fallback) - trusted by macOS Keychain, curl, browsers
 	Certificate    *x509.Certificate
 	PrivateKey     *ecdsa.PrivateKey
 	CertPEM        []byte
 	KeyPEM         []byte
 
-	// Post-Quantum Root (ML-DSA-65 / NIST FIPS 204)
+	// Post-Quantum Root (ML-DSA-87 / NIST FIPS 204 Level 5)
 	PQCCertificate *x509.Certificate
 	PQCPrivateKey  *mldsa.PrivateKey
 	PQCCertPEM     []byte
@@ -114,10 +114,10 @@ type CA struct {
 
 // IssuedCertBundle represents a dual-issued certificate set.
 type IssuedCertBundle struct {
-	CertPEM     []byte // Classical ECDSA certificate
-	KeyPEM      []byte // Classical ECDSA private key
-	PQCCertPEM  []byte // Post-Quantum ML-DSA-65 certificate (FIPS 204)
-	PQCKeyPEM   []byte // Post-Quantum ML-DSA-65 private key (PKCS#8 PEM)
+	CertPEM     []byte // Classical ECDSA P-384 certificate
+	KeyPEM      []byte // Classical ECDSA P-384 private key
+	PQCCertPEM  []byte // Post-Quantum ML-DSA-87 certificate (FIPS 204)
+	PQCKeyPEM   []byte // Post-Quantum ML-DSA-87 private key (PKCS#8 PEM)
 	DualCertPEM []byte // Concatenated certificate bundle
 }
 
@@ -176,8 +176,8 @@ func GenerateRootCAWithConfig(cfg RootCAConfig) (*CA, error) {
 	notAfter := notBefore.Add(time.Duration(cfg.ValidityDays) * 24 * time.Hour)
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 
-	// 1. Classical ECDSA P-256 Root CA
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// 1. Classical ECDSA P-384 Root CA (CNSA 1.0 transition fallback)
+	privKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate CA private key: %w", err)
 	}
@@ -229,18 +229,22 @@ func GenerateRootCAWithConfig(cfg RootCAConfig) (*CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal CA private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM := pem.EncodeToMemory(&pem.Block{
 		Type:  "EC PRIVATE KEY",
 		Bytes: keyDER,
 	})
 
-	// 2. Post-Quantum ML-DSA-65 Root CA (NIST FIPS 204)
-	pqcPrivKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	// 2. Post-Quantum ML-DSA-87 Root CA (NIST FIPS 204 / CNSA 2.0)
+	pqcPrivKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate ML-DSA-65 CA private key: %w", err)
+		return nil, fmt.Errorf("failed to generate ML-DSA-87 CA private key: %w", err)
 	}
-	if err := paranoid.CheckMLDSA65PrivateKey(pqcPrivKey.Bytes()); err != nil {
-		return nil, fmt.Errorf("generated PQC CA private key failed paranoid security verification: %w", err)
+	pqcSeed := pqcPrivKey.Bytes()
+	seedErr := paranoid.CheckMLDSA87PrivateKey(pqcSeed)
+	clear(pqcSeed)
+	if seedErr != nil {
+		return nil, fmt.Errorf("generated PQC CA private key failed paranoid security verification: %w", seedErr)
 	}
 
 	pqcSerialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
@@ -248,7 +252,7 @@ func GenerateRootCAWithConfig(cfg RootCAConfig) (*CA, error) {
 		return nil, fmt.Errorf("failed to generate PQC serial number: %w", err)
 	}
 
-	pqcCommonName := cfg.CommonName + " (Post-Quantum ML-DSA-65)"
+	pqcCommonName := cfg.CommonName + " (Post-Quantum ML-DSA-87)"
 	pqcTemplate := x509.Certificate{
 		SerialNumber: pqcSerialNumber,
 		Subject: pkix.Name{
@@ -261,7 +265,7 @@ func GenerateRootCAWithConfig(cfg RootCAConfig) (*CA, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLenZero:        true,
-		SignatureAlgorithm:    x509.MLDSA65,
+		SignatureAlgorithm:    x509.MLDSA87,
 
 		// RFC 5280 Name Constraints: restrict blast radius strictly to localhost, loopback, and local trust domains
 		PermittedDNSDomainsCritical: true,
@@ -289,6 +293,7 @@ func GenerateRootCAWithConfig(cfg RootCAConfig) (*CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal PQC CA private key: %w", err)
 	}
+	defer clear(pqcKeyDER)
 	pqcKeyPEM := pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: pqcKeyDER,
@@ -332,6 +337,20 @@ func parseAndVerifyCACert(certPEM []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+func pqcSignatureAlgorithm(k *mldsa.PrivateKey) (x509.SignatureAlgorithm, error) {
+	if k == nil {
+		return x509.UnknownSignatureAlgorithm, errors.New("PQC CA private key is nil")
+	}
+	switch k.PublicKey().Parameters() {
+	case mldsa.MLDSA87():
+		return x509.MLDSA87, nil
+	case mldsa.MLDSA65():
+		return x509.MLDSA65, nil
+	default:
+		return x509.UnknownSignatureAlgorithm, errors.New("unsupported ML-DSA parameter set: require ML-DSA-87 (or legacy ML-DSA-65)")
+	}
+}
+
 func parseAndVerifyCAPrivateKey(keyPEM []byte) (*ecdsa.PrivateKey, *mldsa.PrivateKey, error) {
 	keyBlock, _ := pem.Decode(keyPEM)
 	if keyBlock == nil {
@@ -365,8 +384,20 @@ func parseAndVerifyCAPrivateKey(keyPEM []byte) (*ecdsa.PrivateKey, *mldsa.Privat
 	}
 
 	if pqcPrivKey != nil {
-		if err := paranoid.CheckMLDSA65PrivateKey(pqcPrivKey.Bytes()); err != nil {
-			return nil, nil, fmt.Errorf("loaded PQC CA private key failed paranoid security verification: %w", err)
+		pqcSeed := pqcPrivKey.Bytes()
+		var checkErr error
+		switch pqcPrivKey.PublicKey().Parameters() {
+		case mldsa.MLDSA87():
+			checkErr = paranoid.CheckMLDSA87PrivateKey(pqcSeed)
+		case mldsa.MLDSA65():
+			checkErr = paranoid.CheckMLDSA65PrivateKey(pqcSeed)
+		default:
+			clear(pqcSeed)
+			return nil, nil, errors.New("unsupported ML-DSA CA private key parameter set (require ML-DSA-87 or legacy ML-DSA-65)")
+		}
+		clear(pqcSeed)
+		if checkErr != nil {
+			return nil, nil, fmt.Errorf("loaded PQC CA private key failed paranoid security verification: %w", checkErr)
 		}
 	} else if privKey != nil {
 		if err := paranoid.CheckECPrivateKey(privKey, paranoid.DefaultCheckOptions()); err != nil {
@@ -390,6 +421,10 @@ func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 	}
 
 	if pqcPrivKey != nil {
+		certPub, ok := cert.PublicKey.(*mldsa.PublicKey)
+		if !ok || !pqcPrivKey.PublicKey().Equal(certPub) {
+			return nil, errors.New("loaded PQC CA certificate public key does not match private key")
+		}
 		return &CA{
 			PQCCertificate: cert,
 			PQCPrivateKey:  pqcPrivKey,
@@ -397,6 +432,11 @@ func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 			PQCKeyPEM:      keyPEM,
 			DualCertPEM:    certPEM,
 		}, nil
+	}
+
+	certPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !privKey.PublicKey.Equal(certPub) {
+		return nil, errors.New("loaded classical CA certificate public key does not match private key")
 	}
 
 	return &CA{
@@ -466,7 +506,7 @@ func (c *CA) IssueServerCert(hosts []string, validityDays int) (certPEM, keyPEM 
 		validityDays = DefaultCertValidity
 	}
 
-	serverPrivKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	serverPrivKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate server private key: %w", err)
 	}
@@ -524,6 +564,7 @@ func (c *CA) IssueServerCert(hosts []string, validityDays int) (certPEM, keyPEM 
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal server private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "EC PRIVATE KEY",
 		Bytes: keyDER,
@@ -532,10 +573,10 @@ func (c *CA) IssueServerCert(hosts []string, validityDays int) (certPEM, keyPEM 
 	return certPEM, keyPEM, nil
 }
 
-// IssuePQCServerCert signs a post-quantum ML-DSA-65 server certificate.
+// IssuePQCServerCert signs a post-quantum ML-DSA-87 server certificate.
 func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyPEM []byte, err error) {
 	if c.PQCCertificate == nil || c.PQCPrivateKey == nil {
-		return nil, nil, errors.New("post-quantum ML-DSA-65 CA is not initialized")
+		return nil, nil, errors.New("post-quantum ML-DSA-87 CA is not initialized")
 	}
 	if len(hosts) == 0 {
 		hosts = []string{"127.0.0.1", "localhost"}
@@ -544,12 +585,15 @@ func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyP
 		validityDays = DefaultCertValidity
 	}
 
-	srvKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	srvKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate ML-DSA-65 server private key: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate ML-DSA-87 server private key: %w", err)
 	}
-	if err := paranoid.CheckMLDSA65PrivateKey(srvKey.Bytes()); err != nil {
-		return nil, nil, fmt.Errorf("generated PQC server private key failed paranoid verification: %w", err)
+	srvSeed := srvKey.Bytes()
+	srvCheckErr := paranoid.CheckMLDSA87PrivateKey(srvSeed)
+	clear(srvSeed)
+	if srvCheckErr != nil {
+		return nil, nil, fmt.Errorf("generated PQC server private key failed paranoid verification: %w", srvCheckErr)
 	}
 
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
@@ -572,6 +616,11 @@ func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyP
 		org = c.PQCCertificate.Subject.Organization[0]
 	}
 
+	sigAlg, err := pqcSignatureAlgorithm(c.PQCPrivateKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
@@ -586,7 +635,7 @@ func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyP
 		IsCA:                  false,
 		DNSNames:              dnsNames,
 		IPAddresses:           ipAddresses,
-		SignatureAlgorithm:    x509.MLDSA65,
+		SignatureAlgorithm:    sigAlg,
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, c.PQCCertificate, srvKey.Public(), c.PQCPrivateKey)
@@ -603,6 +652,7 @@ func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyP
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal PQC server private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: keyDER,
@@ -611,7 +661,7 @@ func (c *CA) IssuePQCServerCert(hosts []string, validityDays int) (certPEM, keyP
 	return certPEM, keyPEM, nil
 }
 
-// IssueDualServerCert signs both classical ECDSA and post-quantum ML-DSA-65 server certificates.
+// IssueDualServerCert signs both classical ECDSA P-384 and post-quantum ML-DSA-87 server certificates.
 func (c *CA) IssueDualServerCert(hosts []string, validityDays int) (*IssuedCertBundle, error) {
 	classicalCertPEM, classicalKeyPEM, err := c.IssueServerCert(hosts, validityDays)
 	if err != nil {
@@ -649,7 +699,7 @@ func (c *CA) IssueClientCert(clientIdentity string, validityDays int) (certPEM, 
 		validityDays = DefaultCertValidity
 	}
 
-	clientPrivKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	clientPrivKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate client private key: %w", err)
 	}
@@ -699,6 +749,7 @@ func (c *CA) IssueClientCert(clientIdentity string, validityDays int) (certPEM, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal client private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "EC PRIVATE KEY",
 		Bytes: keyDER,
@@ -707,10 +758,10 @@ func (c *CA) IssueClientCert(clientIdentity string, validityDays int) (certPEM, 
 	return certPEM, keyPEM, nil
 }
 
-// IssuePQCClientCert signs a post-quantum ML-DSA-65 client certificate.
+// IssuePQCClientCert signs a post-quantum ML-DSA-87 client certificate.
 func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPEM, keyPEM []byte, err error) {
 	if c.PQCCertificate == nil || c.PQCPrivateKey == nil {
-		return nil, nil, errors.New("post-quantum ML-DSA-65 CA is not initialized")
+		return nil, nil, errors.New("post-quantum ML-DSA-87 CA is not initialized")
 	}
 	if clientIdentity == "" {
 		clientIdentity = "agent-client"
@@ -719,12 +770,15 @@ func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPE
 		validityDays = DefaultCertValidity
 	}
 
-	clientKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	clientKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate ML-DSA-65 client private key: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate ML-DSA-87 client private key: %w", err)
 	}
-	if err := paranoid.CheckMLDSA65PrivateKey(clientKey.Bytes()); err != nil {
-		return nil, nil, fmt.Errorf("generated PQC client private key failed paranoid verification: %w", err)
+	clientSeed := clientKey.Bytes()
+	clientCheckErr := paranoid.CheckMLDSA87PrivateKey(clientSeed)
+	clear(clientSeed)
+	if clientCheckErr != nil {
+		return nil, nil, fmt.Errorf("generated PQC client private key failed paranoid verification: %w", clientCheckErr)
 	}
 
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
@@ -741,6 +795,11 @@ func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPE
 		org = c.PQCCertificate.Subject.Organization[0]
 	}
 
+	sigAlg, err := pqcSignatureAlgorithm(c.PQCPrivateKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
@@ -753,7 +812,7 @@ func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPE
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-		SignatureAlgorithm:    x509.MLDSA65,
+		SignatureAlgorithm:    sigAlg,
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, c.PQCCertificate, clientKey.Public(), c.PQCPrivateKey)
@@ -770,6 +829,7 @@ func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPE
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal PQC client private key: %w", err)
 	}
+	defer clear(keyDER)
 	keyPEM = pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: keyDER,
@@ -778,7 +838,7 @@ func (c *CA) IssuePQCClientCert(clientIdentity string, validityDays int) (certPE
 	return certPEM, keyPEM, nil
 }
 
-// IssueDualClientCert signs both classical ECDSA and post-quantum ML-DSA-65 client certificates.
+// IssueDualClientCert signs both classical ECDSA P-384 and post-quantum ML-DSA-87 client certificates.
 func (c *CA) IssueDualClientCert(clientIdentity string, validityDays int) (*IssuedCertBundle, error) {
 	classicalCertPEM, classicalKeyPEM, err := c.IssueClientCert(clientIdentity, validityDays)
 	if err != nil {

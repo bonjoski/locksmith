@@ -2,7 +2,7 @@ package locksmith
 
 import (
 	"bufio"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -68,7 +68,7 @@ type DoctorOptions struct {
 }
 
 // WorkstationHygieneFinding records a zero-secret workstation credential hygiene issue.
-// Raw secret values are NEVER stored; only path, line/key, severity, short SHA-256 prefix,
+// Raw secret values are NEVER stored; only path, line/key, severity, short SHA-512 prefix,
 // and an actionable fix-forward remediation command are emitted.
 type WorkstationHygieneFinding struct {
 	RuleID         string `json:"rule_id"`
@@ -77,7 +77,7 @@ type WorkstationHygieneFinding struct {
 	FilePath       string `json:"file_path"`
 	Location       string `json:"location,omitempty"`
 	Summary        string `json:"summary"`
-	ValueSHA256    string `json:"value_sha256_prefix,omitempty"`
+	ValueSHA512    string `json:"value_sha512_prefix,omitempty"`
 	RemediationCmd string `json:"remediation_cmd"`
 }
 
@@ -423,8 +423,8 @@ func inspectUnixSocketCheck(check DoctorCheck, sockPath, homeDir, staleHint stri
 	return check
 }
 
-func sha256Prefix8(s string) string {
-	sum := sha256.Sum256([]byte(s))
+func sha512Prefix8(s string) string {
+	sum := sha512.Sum512([]byte(s))
 	return hex.EncodeToString(sum[:4])
 }
 
@@ -500,7 +500,7 @@ func inspectSSHPrivateKey(fullPath, name string) []WorkstationHygieneFinding {
 				Category:       "ssh",
 				FilePath:       fullPath,
 				Summary:        fmt.Sprintf("Unencrypted SSH private key %s stored in plaintext on disk", name),
-				ValueSHA256:    sha256Prefix8(string(data)),
+				ValueSHA512:    sha512Prefix8(string(data)),
 				RemediationCmd: fmt.Sprintf("locksmith agent migrate %s %s --shred", shortName, fullPath),
 			})
 		}
@@ -544,7 +544,7 @@ func checkAWSCredentialsDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       awsCreds,
 				Location:       fmt.Sprintf("line %d (%s)", idx+1, lk),
 				Summary:        "Plaintext AWS secret key detected in ~/.aws/credentials",
-				ValueSHA256:    sha256Prefix8(v),
+				ValueSHA512:    sha512Prefix8(v),
 				RemediationCmd: "locksmith add aws/default/secret_access_key && configure credential_process = locksmith aws-creds default",
 			}}
 		}
@@ -583,7 +583,7 @@ func checkDockerConfigDotfile(homeDir string) []WorkstationHygieneFinding {
 			FilePath:       dockerCfg,
 			Location:       fmt.Sprintf("auths.%s.auth", reg),
 			Summary:        fmt.Sprintf("Base64-encoded plaintext Docker credential for %s in ~/.docker/config.json", reg),
-			ValueSHA256:    sha256Prefix8(entry.Auth),
+			ValueSHA512:    sha512Prefix8(entry.Auth),
 			RemediationCmd: `set "credsStore": "locksmith" in ~/.docker/config.json and remove auths.*.auth`,
 		})
 	}
@@ -617,7 +617,7 @@ func checkTerraformCredentialsDotfile(homeDir string) []WorkstationHygieneFindin
 				FilePath:       tfCreds,
 				Location:       fmt.Sprintf("credentials.%s.token", host),
 				Summary:        fmt.Sprintf("Plaintext Terraform registry token for %s on disk", host),
-				ValueSHA256:    sha256Prefix8(tok),
+				ValueSHA512:    sha512Prefix8(tok),
 				RemediationCmd: "locksmith integrations doctor terraform && migrate token to Locksmith",
 			})
 		}
@@ -661,7 +661,7 @@ func checkNpmrcDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       npmrc,
 				Location:       fmt.Sprintf("line %d (%s)", idx+1, m[1]),
 				Summary:        "Plaintext npm registry token in ~/.npmrc",
-				ValueSHA256:    sha256Prefix8(val),
+				ValueSHA512:    sha512Prefix8(val),
 				RemediationCmd: "locksmith add npm/token && use ${NPM_TOKEN} via locksmith run -- npm",
 			})
 		}
@@ -686,7 +686,7 @@ func checkPypircDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       pypirc,
 				Location:       fmt.Sprintf("line %d (password)", idx+1),
 				Summary:        "Plaintext PyPI password/token in ~/.pypirc",
-				ValueSHA256:    sha256Prefix8(v),
+				ValueSHA512:    sha512Prefix8(v),
 				RemediationCmd: "locksmith add pypi/token && remove password from ~/.pypirc",
 			})
 		}
@@ -710,7 +710,7 @@ func checkNetrcDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       netrc,
 				Location:       fmt.Sprintf("line %d (password)", idx+1),
 				Summary:        "Plaintext password in ~/.netrc",
-				ValueSHA256:    sha256Prefix8(m[1]),
+				ValueSHA512:    sha512Prefix8(m[1]),
 				RemediationCmd: "migrate credentials from ~/.netrc into Locksmith and shred ~/.netrc",
 			})
 		}
@@ -734,7 +734,7 @@ func checkGitCredentialsDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       gitCreds,
 				Location:       fmt.Sprintf("line %d", idx+1),
 				Summary:        "Plaintext Git credentials stored in ~/.git-credentials",
-				ValueSHA256:    sha256Prefix8(t),
+				ValueSHA512:    sha512Prefix8(t),
 				RemediationCmd: "git config --global credential.helper locksmith && rm -P ~/.git-credentials",
 			}}
 		}
@@ -765,7 +765,7 @@ func checkCargoAndGemDotfiles(homeDir string) []WorkstationHygieneFinding {
 					FilePath:       p,
 					Location:       fmt.Sprintf("line %d (%s)", idx+1, lk),
 					Summary:        fmt.Sprintf("Plaintext registry credential in ~/%s", filepath.ToSlash(rel)),
-					ValueSHA256:    sha256Prefix8(v),
+					ValueSHA512:    sha512Prefix8(v),
 					RemediationCmd: fmt.Sprintf("import into Locksmith and remove plaintext token from %s", p),
 				})
 				break
@@ -794,7 +794,7 @@ func checkPgpassDotfile(homeDir string) []WorkstationHygieneFinding {
 				FilePath:       pgpass,
 				Location:       fmt.Sprintf("line %d", idx+1),
 				Summary:        "Plaintext PostgreSQL password detected in ~/.pgpass",
-				ValueSHA256:    sha256Prefix8(parts[4]),
+				ValueSHA512:    sha512Prefix8(parts[4]),
 				RemediationCmd: "store PGPASSWORD in Locksmith and run psql via locksmith run -- psql",
 			}}
 		}
@@ -866,7 +866,7 @@ func checkShellHistoryAndRCExports(homeDir string) []WorkstationHygieneFinding {
 						FilePath:       p,
 						Location:       fmt.Sprintf("line %d", idx+1),
 						Summary:        fmt.Sprintf("Plaintext secret token or export detected in ~/%s", rel),
-						ValueSHA256:    sha256Prefix8(val),
+						ValueSHA512:    sha512Prefix8(val),
 						RemediationCmd: fmt.Sprintf("scrub line %d in %s and inject secrets dynamically via locksmith run", idx+1, p),
 					})
 					break

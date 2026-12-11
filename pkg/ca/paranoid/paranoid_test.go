@@ -216,32 +216,38 @@ func TestCheckRSAPrivateKey_FermatFactorable(t *testing.T) {
 	}
 }
 
-func TestCheckMLDSA65_ValidAndInvalid(t *testing.T) {
-	// Generate valid ML-DSA-65 keypair
-	pqcPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+func TestCheckMLDSA87_ValidAndInvalid(t *testing.T) {
+	// Generate valid FIPS 204 ML-DSA-87 keypair (CNSA 2.0 Level 5)
+	pqcPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		t.Fatalf("failed generating ML-DSA-65 key: %v", err)
+		t.Fatalf("failed generating ML-DSA-87 key: %v", err)
 	}
 
-	pubBytes := pqcPriv.Public().(*mldsa.PublicKey).Bytes()
-	if err := CheckMLDSA65PublicKey(pubBytes); err != nil {
-		t.Errorf("expected valid ML-DSA-65 public key, got: %v", err)
+	pubBytes := pqcPriv.PublicKey().Bytes()
+	if err := CheckMLDSA87PublicKey(pubBytes); err != nil {
+		t.Errorf("expected valid ML-DSA-87 public key, got: %v", err)
 	}
 
 	privBytes := pqcPriv.Bytes()
-	if err := CheckMLDSA65PrivateKey(privBytes); err != nil {
-		t.Errorf("expected valid ML-DSA-65 private key, got: %v", err)
+	defer clear(privBytes)
+	if err := CheckMLDSA87PrivateKey(privBytes); err != nil {
+		t.Errorf("expected valid ML-DSA-87 private key, got: %v", err)
 	}
 
 	// 1. Truncated public key
-	if err := CheckMLDSA65PublicKey(pubBytes[:100]); !errors.Is(err, ErrInvalidMLDSALength) {
-		t.Errorf("expected ErrInvalidMLDSALength for truncated key, got: %v", err)
+	if err := CheckMLDSA87PublicKey(pubBytes[:100]); !errors.Is(err, ErrInvalidMLDSALength) {
+		t.Errorf("expected ErrInvalidMLDSALength for truncated ML-DSA-87 key, got: %v", err)
 	}
 
 	// 2. All zero key
-	zeroKey := make([]byte, MLDSA65PublicKeySize)
-	if err := CheckMLDSA65PublicKey(zeroKey); !errors.Is(err, ErrCryptographicAnomaly) {
-		t.Errorf("expected ErrCryptographicAnomaly for zeroed key, got: %v", err)
+	zeroKey := make([]byte, MLDSA87PublicKeySize)
+	if err := CheckMLDSA87PublicKey(zeroKey); !errors.Is(err, ErrCryptographicAnomaly) {
+		t.Errorf("expected ErrCryptographicAnomaly for zeroed ML-DSA-87 key, got: %v", err)
+	}
+
+	// 3. Legacy ML-DSA-65 validator rejects zeroed/wrong-length slices
+	if err := CheckMLDSA65PublicKey(make([]byte, MLDSA65PublicKeySize)); !errors.Is(err, ErrCryptographicAnomaly) {
+		t.Errorf("expected ErrCryptographicAnomaly for zeroed ML-DSA-65 key, got: %v", err)
 	}
 }
 

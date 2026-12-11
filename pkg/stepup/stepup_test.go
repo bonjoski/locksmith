@@ -2,8 +2,7 @@ package stepup_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"errors"
 	"testing"
@@ -15,11 +14,12 @@ import (
 func TestStepUp_AuthorizeAndVerify(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Generate test keypair
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	// 1. Generate ML-DSA-87 test keypair
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		t.Fatalf("failed to generate ed25519 test key: %v", err)
+		t.Fatalf("failed to generate ML-DSA-87 test key: %v", err)
 	}
+	pub := priv.PublicKey()
 
 	authPromptSeen := ""
 	mockAuth := func(prompt string) error {
@@ -56,7 +56,7 @@ func TestStepUp_AuthorizeAndVerify(t *testing.T) {
 		t.Errorf("raw token string cannot be empty")
 	}
 
-	// 2. Verify attestation token with public key
+	// 2. Verify attestation token with ML-DSA-87 public key
 	verified, err := stepup.Verify(token.RawToken, pub)
 	if err != nil {
 		t.Fatalf("stepup.Verify failed: %v", err)
@@ -66,8 +66,8 @@ func TestStepUp_AuthorizeAndVerify(t *testing.T) {
 	}
 
 	// 3. Test verification failure with wrong public key
-	wrongPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := stepup.Verify(token.RawToken, wrongPub); err == nil {
+	wrongPriv, _ := mldsa.GenerateKey(mldsa.MLDSA87())
+	if _, err := stepup.Verify(token.RawToken, wrongPriv.PublicKey()); err == nil {
 		t.Errorf("expected signature verification to fail with wrong public key, got nil")
 	}
 
@@ -81,7 +81,8 @@ func TestStepUp_AuthorizeAndVerify(t *testing.T) {
 }
 
 func TestStepUp_Expiration(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA87())
+	pub := priv.PublicKey()
 
 	mockAuth := func(prompt string) error {
 		return nil
@@ -110,7 +111,8 @@ func TestStepUp_Expiration(t *testing.T) {
 }
 
 func TestStepUp_TamperedPayload(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA87())
+	pub := priv.PublicKey()
 	mockAuth := func(prompt string) error { return nil }
 
 	req := stepup.StepUpRequest{

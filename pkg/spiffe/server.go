@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -62,12 +62,12 @@ func NewBridgeTokenDeriver(masterKey []byte) (*BridgeTokenDeriver, error) {
 	return &BridgeTokenDeriver{masterKey: keyCopy}, nil
 }
 
-// DeriveToken calculates the authoritative HMAC-SHA256 token for a given microVM CID.
+// DeriveToken calculates the authoritative HMAC-SHA512 token for a given microVM CID.
 func (d *BridgeTokenDeriver) DeriveToken(cid uint32) string {
 	if d == nil || len(d.masterKey) == 0 {
 		return ""
 	}
-	h := hmac.New(sha256.New, d.masterKey)
+	h := hmac.New(sha512.New, d.masterKey)
 	h.Write([]byte(bridgeDomainSeparator + strconv.FormatUint(uint64(cid), 10)))
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -477,7 +477,7 @@ func (ws *WorkloadServer) handleSVID(w http.ResponseWriter, r *http.Request) {
 	defer ca.ZeroBytes(bundle.KeyPEM)
 	defer ca.ZeroBytes(bundle.PQCKeyPEM)
 
-	fp := fmt.Sprintf("%x", sha256.Sum256(bundle.CertPEM))
+	fp := fmt.Sprintf("%x", sha512.Sum512(bundle.CertPEM))
 	resp := SVIDResponse{
 		SPIFFEID:    spiffeID.String(),
 		CertPEM:     string(bundle.CertPEM),

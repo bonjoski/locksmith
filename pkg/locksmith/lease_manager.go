@@ -14,7 +14,6 @@ import (
 
 	"github.com/bonjoski/locksmith/v2/pkg/audit"
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
-	"github.com/bonjoski/locksmith/v2/pkg/slice"
 )
 
 // ActiveLease represents an in-flight ephemeral credential lease.
@@ -708,9 +707,9 @@ func (lm *LeaseManager) Close() error {
 		ol.zeroAndStop()
 	}
 	for _, sk := range lm.sessionKeys {
-		if sk != nil && len(sk.priv) > 0 {
-			slice.ExplicitBzero(sk.priv)
+		if sk != nil {
 			sk.priv = nil
+			sk.pub = nil
 		}
 	}
 	lm.activeLeases = make(map[string]*ActiveLease)

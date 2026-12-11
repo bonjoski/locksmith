@@ -155,8 +155,8 @@ func TestDualRootCAGeneration(t *testing.T) {
 	if dualCA.PQCCertificate == nil || dualCA.PQCPrivateKey == nil {
 		t.Fatal("expected post-quantum PQCCertificate and PQCPrivateKey")
 	}
-	if dualCA.PQCCertificate.SignatureAlgorithm != x509.MLDSA65 {
-		t.Errorf("expected ML-DSA-65 signature algorithm, got: %s", dualCA.PQCCertificate.SignatureAlgorithm)
+	if dualCA.PQCCertificate.SignatureAlgorithm != x509.MLDSA87 {
+		t.Errorf("expected ML-DSA-87 signature algorithm, got: %s", dualCA.PQCCertificate.SignatureAlgorithm)
 	}
 }
 
@@ -267,5 +267,30 @@ func TestParanoidCAIntegration(t *testing.T) {
 	corruptedCertPEM := []byte("-----BEGIN CERTIFICATE-----\nZmFrZWNlcnRpZmljYXRlCg==\n-----END CERTIFICATE-----\n")
 	if _, err := LoadCA(corruptedCertPEM, rootCA.KeyPEM); err == nil {
 		t.Error("expected LoadCA to reject corrupted certificate")
+	}
+
+	// 5. Test LoadCA rejects certificate/private-key mismatch (both classical and PQC)
+	otherCA, err := GenerateRootCA("Other Sovereign CA", "Test Org", 30)
+	if err != nil {
+		t.Fatalf("GenerateRootCA(other): %v", err)
+	}
+	if _, err := LoadCA(rootCA.CertPEM, otherCA.KeyPEM); err == nil {
+		t.Error("expected LoadCA to reject mismatched classical CA cert/key pair")
+	}
+	if _, err := LoadCA(rootCA.PQCCertPEM, otherCA.PQCKeyPEM); err == nil {
+		t.Error("expected LoadCA to reject mismatched PQC CA cert/key pair")
+	}
+
+	// 6. Test IssueDualSVID fails closed when PQC issuance fails (never silently drops PQC)
+	restrictedPQCCert := *rootCA.PQCCertificate
+	restrictedPQCCert.PermittedURIDomains = []string{"other.invalid"}
+	brokenDualCA := &CA{
+		Certificate:    rootCA.Certificate,
+		PrivateKey:     rootCA.PrivateKey,
+		PQCCertificate: &restrictedPQCCert,
+		PQCPrivateKey:  rootCA.PQCPrivateKey,
+	}
+	if _, err := brokenDualCA.IssueDualSVID(&SVIDProfile{SPIFFEID: spiffeID}); err == nil {
+		t.Fatal("CRITICAL: IssueDualSVID silently dropped PQC instead of failing closed on PQC issuance error")
 	}
 }

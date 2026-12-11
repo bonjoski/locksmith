@@ -2,7 +2,7 @@ package audit
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -55,7 +55,7 @@ func DefaultAuditPath() string {
 	return filepath.Join(os.TempDir(), "locksmith_audit.jsonl")
 }
 
-// HashFile computes the sha256 checksum formatted as sha256:<hex>.
+// HashFile computes the sha512 checksum formatted as sha512:<128-hex>.
 func HashFile(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("empty file path")
@@ -66,11 +66,11 @@ func HashFile(path string) (string, error) {
 	}
 	defer f.Close()
 
-	h := sha256.New()
+	h := sha512.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return "sha512:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func getSelfBinaryInfo() (path string, hash string) {

@@ -8,6 +8,7 @@ package paranoid
 
 import (
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -31,8 +32,8 @@ var (
 	ErrSmallPublicExponent    = fmt.Errorf("%w: RSA public exponent is insecure (must be odd and >= 65537)", ErrCryptographicAnomaly)
 	ErrSmallPrimeFactor       = fmt.Errorf("%w: RSA modulus contains small prime factors (< 1000)", ErrCryptographicAnomaly)
 	ErrInvalidRSAModulusBits  = fmt.Errorf("%w: RSA modulus bit length outside permitted bounds [2048, 8192]", ErrCryptographicAnomaly)
-	ErrInvalidMLDSALength     = fmt.Errorf("%w: ML-DSA-65 key encoding length does not match NIST FIPS 204 specification", ErrCryptographicAnomaly)
-	ErrInvalidMLDSACoefficient = fmt.Errorf("%w: ML-DSA-65 polynomial coefficients exceed valid modulus range", ErrCryptographicAnomaly)
+	ErrInvalidMLDSALength     = fmt.Errorf("%w: ML-DSA key encoding length does not match NIST FIPS 204 specification", ErrCryptographicAnomaly)
+	ErrInvalidMLDSACoefficient = fmt.Errorf("%w: ML-DSA polynomial coefficients exceed valid modulus range", ErrCryptographicAnomaly)
 	ErrRNGHealthTestFailed    = fmt.Errorf("%w: pre-flight random number generator health test failed (NIST SP 800-90B)", ErrCryptographicAnomaly)
 	ErrUnsupportedKeyType     = fmt.Errorf("%w: unsupported public key algorithm", ErrCryptographicAnomaly)
 	ErrUnsupportedCurve       = fmt.Errorf("%w: unsupported or non-standard elliptic curve", ErrCryptographicAnomaly)
@@ -70,10 +71,20 @@ func CheckCertificate(cert *x509.Certificate, opts CheckOptions) error {
 		return CheckECPublicKey(pub)
 	case *rsa.PublicKey:
 		return CheckRSAPublicKey(pub, opts)
+	case *mldsa.PublicKey:
+		if pub.Parameters() == mldsa.MLDSA87() {
+			return CheckMLDSA87PublicKey(pub.Bytes())
+		}
+		if pub.Parameters() == mldsa.MLDSA65() {
+			return CheckMLDSA65PublicKey(pub.Bytes())
+		}
+		return fmt.Errorf("%w: unsupported ML-DSA parameter set", ErrCryptographicAnomaly)
 	default:
-		// Unknown or PQC raw key - if ML-DSA is handled via RawSubjectPublicKeyInfo, validate length
+		// Fallback for raw SPKI inspection
 		if len(cert.RawSubjectPublicKeyInfo) > 0 {
-			// Check if it's an ML-DSA-65 public key (SPKI contains the 1952-byte payload)
+			if cert.SignatureAlgorithm == x509.MLDSA87 {
+				return CheckMLDSA87SPKI(cert.RawSubjectPublicKeyInfo)
+			}
 			if cert.SignatureAlgorithm == x509.MLDSA65 || cert.PublicKeyAlgorithm == x509.PublicKeyAlgorithm(16) {
 				return CheckMLDSA65SPKI(cert.RawSubjectPublicKeyInfo)
 			}

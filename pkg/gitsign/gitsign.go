@@ -5,8 +5,9 @@ package gitsign
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,21 +25,32 @@ const (
 	SignatureFooter = "-----END LOCKSMITH SIGNED COMMIT-----"
 )
 
-// CommitAttestation captures hardware-anchored provenance for a git commit.
+// CommitAttestation captures hardware-anchored / post-quantum provenance for a git commit.
 type CommitAttestation struct {
-	PayloadSHA256 string `json:"payload_sha256"`
+	PayloadSHA512 string `json:"payload_sha512,omitempty"`
+	PayloadSHA256 string `json:"payload_sha256,omitempty"`
 	AuthorEmail   string `json:"author_email,omitempty"`
 	Timestamp     int64  `json:"timestamp"`
 	KeyID         string `json:"key_id"`
+	Algorithm     string `json:"alg,omitempty"`
 	Signature     string `json:"signature"`
 	Version       string `json:"version"`
 }
 
-// ComputeGitKeyID computes an abbreviated thumbprint from a public key.
+// ComputeGitKeyID computes an abbreviated SHA-512 thumbprint from an ECDSA public key.
 func ComputeGitKeyID(pub *ecdsa.PublicKey) string {
-	h := sha256.New()
+	h := sha512.New()
 	h.Write(elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y))
 	return fmt.Sprintf("LS-%X", h.Sum(nil)[:8])
+}
+
+// ComputeGitMLDSA87KeyID computes an abbreviated SHA-512 thumbprint from an ML-DSA-87 public key.
+func ComputeGitMLDSA87KeyID(pub *mldsa.PublicKey) string {
+	if pub == nil {
+		return ""
+	}
+	sum := sha512.Sum512(pub.Bytes())
+	return fmt.Sprintf("LS-PQC-%X", sum[:8])
 }
 
 // SignCommitPayload signs the commit buffer and generates an armored signature and attestation.
@@ -46,8 +58,11 @@ func SignCommitPayload(payload []byte, priv *ecdsa.PrivateKey, authorEmail strin
 	if priv == nil {
 		return "", nil, errors.New("gitsign: private key is nil")
 	}
+	if priv.Curve != elliptic.P256() {
+		return "", nil, errors.New("gitsign: hardware commit signing requires an ECDSA P-256 private key")
+	}
 
-	digest := sha256.Sum256(payload)
+	digest := sha512.Sum512(payload)
 
 	r, s, err := ecdsa.Sign(rand.Reader, priv, digest[:])
 	if err != nil {
@@ -63,12 +78,13 @@ func SignCommitPayload(payload []byte, priv *ecdsa.PrivateKey, authorEmail strin
 	keyID := ComputeGitKeyID(&priv.PublicKey)
 
 	attestation := &CommitAttestation{
-		PayloadSHA256: fmt.Sprintf("%x", digest[:]),
+		PayloadSHA512: fmt.Sprintf("%x", digest[:]),
 		AuthorEmail:   authorEmail,
 		Timestamp:     time.Now().UTC().Unix(),
 		KeyID:         keyID,
+		Algorithm:     "ECDSA-SHA512",
 		Signature:     base64.StdEncoding.EncodeToString(sigBytes),
-		Version:       "locksmith-v2",
+		Version:       "locksmith-v3",
 	}
 
 	attBytes, err := json.Marshal(attestation)
@@ -76,7 +92,7 @@ func SignCommitPayload(payload []byte, priv *ecdsa.PrivateKey, authorEmail strin
 		return "", nil, fmt.Errorf("gitsign: marshal attestation failed: %w", err)
 	}
 
-	armored := fmt.Sprintf("%s\nVersion: Locksmith v2.0 (Secure Enclave)\n\n%s\n%s\n",
+	armored := fmt.Sprintf("%s\nVersion: Locksmith v3.0 (Secure Enclave + SHA-512)\n\n%s\n%s\n",
 		SignatureHeader,
 		base64.StdEncoding.EncodeToString(attBytes),
 		SignatureFooter,
@@ -85,10 +101,51 @@ func SignCommitPayload(payload []byte, priv *ecdsa.PrivateKey, authorEmail strin
 	return armored, attestation, nil
 }
 
+// SignCommitPayloadMLDSA87 signs the commit buffer with FIPS 204 ML-DSA-87 and SHA-512.
+func SignCommitPayloadMLDSA87(payload []byte, priv *mldsa.PrivateKey, authorEmail string) (string, *CommitAttestation, error) {
+	if priv == nil {
+		return "", nil, errors.New("gitsign: ML-DSA-87 private key is nil")
+	}
+	if priv.PublicKey().Parameters() != mldsa.MLDSA87() {
+		return "", nil, errors.New("gitsign: signing key must use ML-DSA-87")
+	}
+
+	digest := sha512.Sum512(payload)
+	sig, err := priv.Sign(nil, digest[:], nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("gitsign: ML-DSA-87 sign failed: %w", err)
+	}
+
+	attestation := &CommitAttestation{
+		PayloadSHA512: fmt.Sprintf("%x", digest[:]),
+		AuthorEmail:   authorEmail,
+		Timestamp:     time.Now().UTC().Unix(),
+		KeyID:         ComputeGitMLDSA87KeyID(priv.PublicKey()),
+		Algorithm:     "ML-DSA-87",
+		Signature:     base64.StdEncoding.EncodeToString(sig),
+		Version:       "locksmith-v3-pqc",
+	}
+
+	attBytes, err := json.Marshal(attestation)
+	if err != nil {
+		return "", nil, fmt.Errorf("gitsign: marshal attestation failed: %w", err)
+	}
+
+	armored := fmt.Sprintf("%s\nVersion: Locksmith v3.0 (ML-DSA-87 / CNSA 2.0)\n\n%s\n%s\n",
+		SignatureHeader,
+		base64.StdEncoding.EncodeToString(attBytes),
+		SignatureFooter,
+	)
+	return armored, attestation, nil
+}
+
 // VerifyCommitPayload extracts and cryptographically validates the commit attestation against the payload.
 func VerifyCommitPayload(payload []byte, armoredSig string, pub *ecdsa.PublicKey) (*CommitAttestation, error) {
 	if pub == nil {
 		return nil, errors.New("gitsign: public key is nil")
+	}
+	if pub.Curve != elliptic.P256() {
+		return nil, errors.New("gitsign: hardware commit verification requires an ECDSA P-256 public key")
 	}
 
 	// Extract base64 payload between delimiters
@@ -121,11 +178,11 @@ func VerifyCommitPayload(payload []byte, armoredSig string, pub *ecdsa.PublicKey
 		return nil, fmt.Errorf("gitsign: unmarshal attestation failed: %w", err)
 	}
 
-	// Check payload hash
-	expectedDigest := sha256.Sum256(payload)
+	// Check payload hash (SHA-512)
+	expectedDigest := sha512.Sum512(payload)
 	expectedHashHex := fmt.Sprintf("%x", expectedDigest[:])
-	if att.PayloadSHA256 != expectedHashHex {
-		return nil, fmt.Errorf("gitsign: payload hash mismatch (expected %s, got %s)", expectedHashHex, att.PayloadSHA256)
+	if att.PayloadSHA512 != expectedHashHex {
+		return nil, fmt.Errorf("gitsign: payload hash mismatch (expected %s, got %s)", expectedHashHex, att.PayloadSHA512)
 	}
 
 	// Check cryptographic signature
@@ -139,6 +196,61 @@ func VerifyCommitPayload(payload []byte, armoredSig string, pub *ecdsa.PublicKey
 
 	if !ecdsa.Verify(pub, expectedDigest[:], r, s) {
 		return nil, errors.New("gitsign: signature verification failed")
+	}
+
+	return &att, nil
+}
+
+// VerifyCommitPayloadMLDSA87 validates a post-quantum ML-DSA-87 + SHA-512 commit attestation.
+func VerifyCommitPayloadMLDSA87(payload []byte, armoredSig string, pub *mldsa.PublicKey) (*CommitAttestation, error) {
+	if pub == nil {
+		return nil, errors.New("gitsign: ML-DSA-87 public key is nil")
+	}
+	if pub.Parameters() != mldsa.MLDSA87() {
+		return nil, errors.New("gitsign: public key must use ML-DSA-87")
+	}
+
+	start := strings.Index(armoredSig, SignatureHeader)
+	end := strings.Index(armoredSig, SignatureFooter)
+	if start == -1 || end == -1 || start >= end {
+		return nil, errors.New("gitsign: invalid armored signature delimiters")
+	}
+
+	body := strings.TrimSpace(armoredSig[start+len(SignatureHeader) : end])
+	lines := strings.Split(body, "\n")
+	var base64Content string
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "Version:") || l == "" {
+			continue
+		}
+		base64Content = l
+		break
+	}
+
+	attBytes, err := base64.StdEncoding.DecodeString(base64Content)
+	if err != nil {
+		return nil, fmt.Errorf("gitsign: decode attestation base64 failed: %w", err)
+	}
+
+	var att CommitAttestation
+	if err := json.Unmarshal(attBytes, &att); err != nil {
+		return nil, fmt.Errorf("gitsign: unmarshal attestation failed: %w", err)
+	}
+
+	expectedDigest := sha512.Sum512(payload)
+	expectedHashHex := fmt.Sprintf("%x", expectedDigest[:])
+	if att.PayloadSHA512 != expectedHashHex {
+		return nil, fmt.Errorf("gitsign: payload hash mismatch (expected %s, got %s)", expectedHashHex, att.PayloadSHA512)
+	}
+
+	sigBytes, err := base64.StdEncoding.DecodeString(att.Signature)
+	if err != nil || len(sigBytes) != 4627 {
+		return nil, errors.New("gitsign: invalid ML-DSA-87 signature bytes in attestation")
+	}
+
+	if err := mldsa.Verify(pub, expectedDigest[:], sigBytes, nil); err != nil {
+		return nil, errors.New("gitsign: ML-DSA-87 signature verification failed")
 	}
 
 	return &att, nil

@@ -9,11 +9,11 @@ import (
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
 )
 
-func isHexDigest64(s string) bool {
-	if len(s) != 64 {
+func isHexDigest(s string, width int) bool {
+	if len(s) != width {
 		return false
 	}
-	for i := 0; i < 64; i++ {
+	for i := 0; i < width; i++ {
 		c := s[i]
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return false
@@ -21,6 +21,9 @@ func isHexDigest64(s string) bool {
 	}
 	return true
 }
+
+func isHexDigest64(s string) bool  { return isHexDigest(s, 64) }
+func isHexDigest128(s string) bool { return isHexDigest(s, 128) }
 
 func matchPathRule(target, exePath, canonicalPath string) bool {
 	if target == "" {
@@ -40,17 +43,21 @@ func matchPathRule(target, exePath, canonicalPath string) bool {
 	return false
 }
 
-func matchesBinaryRule(rule, exePath, canonicalPath, exeHash string) bool {
+func matchesBinaryRule(rule, exePath, canonicalPath, exeHashSHA512, exeHashSHA256 string) bool {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
 		return false
 	}
 	lower := strings.ToLower(rule)
 	switch {
+	case strings.HasPrefix(lower, "sha512:"):
+		return exeHashSHA512 != "" && strings.EqualFold(exeHashSHA512, rule)
+	case isHexDigest128(rule):
+		return exeHashSHA512 != "" && strings.EqualFold(exeHashSHA512, "sha512:"+rule)
 	case strings.HasPrefix(lower, "sha256:"):
-		return exeHash != "" && strings.EqualFold(exeHash, rule)
+		return exeHashSHA256 != "" && strings.EqualFold(exeHashSHA256, rule)
 	case isHexDigest64(rule):
-		return exeHash != "" && strings.EqualFold(exeHash, "sha256:"+rule)
+		return exeHashSHA256 != "" && strings.EqualFold(exeHashSHA256, "sha256:"+rule)
 	case strings.HasPrefix(lower, "path:"):
 		return matchPathRule(rule[5:], exePath, canonicalPath)
 	default:
@@ -58,10 +65,22 @@ func matchesBinaryRule(rule, exePath, canonicalPath, exeHash string) bool {
 	}
 }
 
-func ruleListNeedsHash(rules []string) bool {
+func ruleListNeedsSHA512(rules []string) bool {
 	for _, r := range rules {
 		trimmed := strings.TrimSpace(r)
-		if strings.HasPrefix(strings.ToLower(trimmed), "sha256:") || isHexDigest64(trimmed) {
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "sha512:") || isHexDigest128(trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleListNeedsSHA256(rules []string) bool {
+	for _, r := range rules {
+		trimmed := strings.TrimSpace(r)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "sha256:") || isHexDigest64(trimmed) {
 			return true
 		}
 	}
@@ -78,19 +97,37 @@ func canonicalizeExePath(exePath string) string {
 	return exePath
 }
 
-func resolveExeHash(canonicalPath, exeHash string, allowList, denyList []string) (string, error) {
-	if exeHash != "" || canonicalPath == "" || (!ruleListNeedsHash(denyList) && !ruleListNeedsHash(allowList)) {
-		return exeHash, nil
+func resolveExeHashes(canonicalPath, providedHash string, allowList, denyList []string) (sha512Hash, sha256Hash string, err error) {
+	lowerProvided := strings.ToLower(strings.TrimSpace(providedHash))
+	switch {
+	case strings.HasPrefix(lowerProvided, "sha512:"):
+		sha512Hash = providedHash
+	case strings.HasPrefix(lowerProvided, "sha256:"):
+		sha256Hash = providedHash
 	}
-	h, err := protocol.HashFile(canonicalPath)
-	if err != nil && len(allowList) > 0 && ruleListNeedsHash(allowList) {
-		return "", fmt.Errorf("failed to hash binary %q for access control: %w", canonicalPath, err)
+
+	need512 := ruleListNeedsSHA512(denyList) || ruleListNeedsSHA512(allowList)
+	need256 := ruleListNeedsSHA256(denyList) || ruleListNeedsSHA256(allowList)
+
+	if need512 && sha512Hash == "" && canonicalPath != "" {
+		h, hErr := protocol.HashFile(canonicalPath)
+		if hErr != nil {
+			return "", "", fmt.Errorf("failed to compute SHA-512 hash of binary %q for access control: %w", canonicalPath, hErr)
+		}
+		sha512Hash = h
 	}
-	return h, nil
+	if need256 && sha256Hash == "" && canonicalPath != "" {
+		h, hErr := protocol.HashFileSHA256(canonicalPath)
+		if hErr != nil {
+			return "", "", fmt.Errorf("failed to compute legacy SHA-256 hash of binary %q for access control: %w", canonicalPath, hErr)
+		}
+		sha256Hash = h
+	}
+	return sha512Hash, sha256Hash, nil
 }
 
 // CheckBinaryAccessForExecutable enforces binary allow/deny lists against a caller's
-// kernel-resolved executable path and/or SHA-256 hash.
+// kernel-resolved executable path and/or SHA-512 hash (with legacy SHA-256 rule compatibility).
 func CheckBinaryAccessForExecutable(exePath, exeHash string, allowList, denyList []string) error {
 	if len(allowList) == 0 && len(denyList) == 0 {
 		return nil
@@ -100,8 +137,7 @@ func CheckBinaryAccessForExecutable(exePath, exeHash string, allowList, denyList
 	}
 
 	canonicalPath := canonicalizeExePath(exePath)
-	var err error
-	exeHash, err = resolveExeHash(canonicalPath, exeHash, allowList, denyList)
+	sha512Hash, sha256Hash, err := resolveExeHashes(canonicalPath, exeHash, allowList, denyList)
 	if err != nil {
 		return err
 	}
@@ -113,7 +149,7 @@ func CheckBinaryAccessForExecutable(exePath, exeHash string, allowList, denyList
 
 	// Deny list takes precedence
 	for _, d := range denyList {
-		if matchesBinaryRule(d, exePath, canonicalPath, exeHash) {
+		if matchesBinaryRule(d, exePath, canonicalPath, sha512Hash, sha256Hash) {
 			return fmt.Errorf("binary %s is explicitly denied by access control", label)
 		}
 	}
@@ -121,7 +157,7 @@ func CheckBinaryAccessForExecutable(exePath, exeHash string, allowList, denyList
 	// If an allow list is defined, the binary must match at least one entry
 	if len(allowList) > 0 {
 		for _, a := range allowList {
-			if matchesBinaryRule(a, exePath, canonicalPath, exeHash) {
+			if matchesBinaryRule(a, exePath, canonicalPath, sha512Hash, sha256Hash) {
 				return nil
 			}
 		}

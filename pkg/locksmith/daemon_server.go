@@ -2,7 +2,7 @@ package locksmith
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +41,7 @@ type DaemonServer struct {
 	socketPath        string
 	listener          net.Listener
 	closed            bool
-	StepUpPublicKey   ed25519.PublicKey
+	StepUpPublicKey   *mldsa.PublicKey
 	SessionAuthorizer func(peer *protocol.PeerCredentials, allowedSecrets []string) error
 	usedStepUpJTIs    map[string]int64
 }
@@ -172,18 +172,26 @@ func (s *DaemonServer) handleConnection(conn net.Conn) {
 		return
 	}
 
-	// Limit request buffer to 64KB (ADV-05: Payload exhaustion mitigation)
-	buf := make([]byte, 65536)
-	n, err := conn.Read(buf)
-	if err != nil && !errors.Is(err, io.EOF) {
-		writeJSONError(conn, "failed to read request")
+	// Decode a single bounded JSON request (128 KiB ceiling accommodates 64 KiB DSSE PAE
+	// base64 payloads and 6.6 KiB ML-DSA-87 step-up tokens without SOCK_STREAM short-read truncation).
+	const maxDaemonRequestBytes = 128 * 1024
+	lr := io.LimitReader(conn, maxDaemonRequestBytes+1)
+	var rawPayload json.RawMessage
+	if err := json.NewDecoder(lr).Decode(&rawPayload); err != nil {
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		writeJSONError(conn, "malformed JSON request")
 		return
 	}
-	if n == 0 {
+	if len(rawPayload) > maxDaemonRequestBytes {
+		writeJSONError(conn, "request exceeds maximum size")
 		return
 	}
-
-	payload := buf[:n]
+	if len(rawPayload) == 0 {
+		return
+	}
+	payload := []byte(rawPayload)
 
 	// Determine action
 	var baseReq struct {
@@ -327,7 +335,7 @@ func (s *DaemonServer) authorizeSessionCreation(peer *protocol.PeerCredentials, 
 
 	if strings.TrimSpace(stepUpToken) != "" {
 		pubKey := s.StepUpPublicKey
-		if len(pubKey) == 0 {
+		if pubKey == nil {
 			var err error
 			pubKey, err = stepup.GetAttestationPublicKey()
 			if err != nil {

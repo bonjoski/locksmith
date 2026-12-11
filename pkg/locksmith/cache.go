@@ -18,9 +18,10 @@ import (
 )
 
 type DiskCache struct {
-	Dir             string
-	MasterKey       []byte
-	LegacyMasterKey []byte
+	Dir              string
+	MasterKey        []byte
+	LegacyMasterKey  []byte
+	LegacyMasterKeys [][]byte
 }
 
 func NewDiskCache(masterKey []byte) (*DiskCache, error) {
@@ -28,11 +29,31 @@ func NewDiskCache(masterKey []byte) (*DiskCache, error) {
 }
 
 func NewDiskCacheWithLegacy(masterKey []byte, legacyMasterKey []byte) (*DiskCache, error) {
+	var legacyKeys [][]byte
+	if len(legacyMasterKey) > 0 {
+		legacyKeys = [][]byte{legacyMasterKey}
+	}
+	c, err := NewDiskCacheWithLegacyKeys(masterKey, legacyKeys)
+	if err != nil {
+		return nil, err
+	}
+	c.LegacyMasterKey = legacyMasterKey
+	return c, nil
+}
+
+func NewDiskCacheWithLegacyKeys(masterKey []byte, legacyMasterKeys [][]byte) (*DiskCache, error) {
 	if len(masterKey) != 32 {
 		return nil, fmt.Errorf("invalid master key length: expected 32 bytes, got %d", len(masterKey))
 	}
-	if len(legacyMasterKey) > 0 && len(legacyMasterKey) != 32 {
-		return nil, fmt.Errorf("invalid legacy master key length: expected 32 bytes, got %d", len(legacyMasterKey))
+	validLegacy := make([][]byte, 0, len(legacyMasterKeys))
+	for _, k := range legacyMasterKeys {
+		if len(k) == 0 {
+			continue
+		}
+		if len(k) != 32 {
+			return nil, fmt.Errorf("invalid legacy master key length: expected 32 bytes, got %d", len(k))
+		}
+		validLegacy = append(validLegacy, k)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -42,7 +63,16 @@ func NewDiskCacheWithLegacy(masterKey []byte, legacyMasterKey []byte) (*DiskCach
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &DiskCache{Dir: dir, MasterKey: masterKey, LegacyMasterKey: legacyMasterKey}, nil
+	var primaryLegacy []byte
+	if len(validLegacy) > 0 {
+		primaryLegacy = validLegacy[0]
+	}
+	return &DiskCache{
+		Dir:              dir,
+		MasterKey:        masterKey,
+		LegacyMasterKey:  primaryLegacy,
+		LegacyMasterKeys: validLegacy,
+	}, nil
 }
 
 func (c *DiskCache) validatePath(key string) (string, error) {
@@ -177,6 +207,15 @@ func (c *DiskCache) decryptCachePayload(encrypted []byte) ([]byte, bool, error) 
 	}
 	if len(c.LegacyMasterKey) == 32 {
 		legacyData, legacyErr := c.decryptWithKey(encrypted, c.LegacyMasterKey)
+		if legacyErr == nil {
+			return legacyData, true, nil
+		}
+	}
+	for _, legacyKey := range c.LegacyMasterKeys {
+		if len(legacyKey) != 32 {
+			continue
+		}
+		legacyData, legacyErr := c.decryptWithKey(encrypted, legacyKey)
 		if legacyErr == nil {
 			return legacyData, true, nil
 		}
