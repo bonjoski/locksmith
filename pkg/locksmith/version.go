@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const Version = "3.6.2"
+const Version = "3.6.3"
 
 // Build provenance metadata injected at release build time via -ldflags,
 // falling back to Go build info (VCS revision / time) when unset.
@@ -54,6 +54,6 @@ func GetVersionInfo(overrideVersion string) VersionInfo {
 		Commit:     commit,
 		BuildDate:  buildDate,
 		GoVersion:  runtime.Version(),
-		Codesigned: sigInfo.Codesigned,
+		Codesigned: sigInfo.Codesigned && sigInfo.ValidSignature,
 	}
 }

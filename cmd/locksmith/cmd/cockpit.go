@@ -99,7 +99,7 @@ func findCockpitBinary() (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("locksmith-cockpit not found on PATH or in /Applications.\nInstall via 'brew install locksmith' or run 'make cockpit' in the development repository")
+	return "", fmt.Errorf("locksmith-cockpit not found on PATH or in /Applications.\nInstall via 'brew install bonjoski/tap/locksmith' or run 'make cockpit' in the development repository")
 }
 
 func init() {

@@ -36,7 +36,7 @@ flowchart LR
 
 ## 4. Prerequisites
 
-1. **Locksmith Installed:** `brew install bonjoski/locksmith/locksmith` (ensures code-signing entitlements for Keychain access).
+1. **Locksmith Installed:** `brew install bonjoski/tap/locksmith` (Developer ID signed with Hardened Runtime for persistent macOS Keychain + LocalAuthentication trust).
 2. **Hardware:** Mac with Touch ID sensor or Apple Watch with "Unlock with Apple Watch" enabled.
 
 ---

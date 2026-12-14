@@ -213,8 +213,8 @@ GitLab-specific OAuth refresh support:
 
 1.  **Homebrew (macOS - Preferred):**
     ```bash
-    brew tap bonjoski/locksmith
-    brew install locksmith
+    brew tap bonjoski/tap
+    brew install bonjoski/tap/locksmith
     ```
 2.  **Building from Source:**
     ```bash

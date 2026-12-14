@@ -65,9 +65,9 @@ When importing as a Go module, your build profile determines which compile-time 
 
 ### macOS Prerequisites
 - macOS 13+ (Apple Silicon or T2 Intel) with Touch ID or Apple Watch support.
-- Go 1.27.5.4+ (when building from source).
+- Go v1.27.5+ (when building from source).
 - Xcode Command Line Tools (`xcode-select --install`).
-- An Apple Developer ID is recommended for persistent Keychain/Secure Enclave `keychain-access-groups` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development.
+- An Apple Developer ID or Apple Development certificate with Hardened Runtime (`flags=0x10000(runtime)`) is recommended for persistent login Keychain + `LocalAuthentication` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development. Standalone CLI binaries must not embed restricted `keychain-access-groups` entitlements without an embedded `.provisionprofile`.
 
 ### Windows Prerequisites
 - Windows 10/11 with Windows Hello support.
@@ -111,7 +111,7 @@ Locksmith Cockpit is the native desktop control plane for inspecting your biomet
 
 #### Launching the Cockpit
 
-Once installed via Homebrew (`brew install locksmith`), you can launch the Cockpit directly from your terminal:
+Once installed via Homebrew (`brew install bonjoski/tap/locksmith`), you can launch the Cockpit directly from your terminal:
 
 ```bash
 # Launch Cockpit attached in foreground

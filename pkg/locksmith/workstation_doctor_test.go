@@ -136,3 +136,158 @@ func TestRunWorkstationDoctor_DetectsAllHygieneGapsWithZeroRawSecretLeak(t *test
 		}
 	}
 }
+
+func TestEvaluateMacOSCodeSignature(t *testing.T) {
+	cases := []struct {
+		name           string
+		sig            BinarySignatureInfo
+		wantStatus     CheckStatus
+		wantDetailSub  string
+		wantRecSub     string
+		wantEmptyRec   bool
+	}{
+		{
+			name: "valid developer id with hardened runtime",
+			sig: BinarySignatureInfo{
+				Inspected:       true,
+				Codesigned:      true,
+				ValidSignature:  true,
+				DeveloperID:     true,
+				HardenedRuntime: true,
+				TeamID:          "4ZRGX438QN",
+				Flags:           0x10000,
+			},
+			wantStatus:    StatusPass,
+			wantDetailSub: "Signed with Developer ID (4ZRGX438QN) and Hardened Runtime; using login keychain + LocalAuthentication",
+			wantEmptyRec:  true,
+		},
+		{
+			name: "valid apple development with hardened runtime",
+			sig: BinarySignatureInfo{
+				Inspected:        true,
+				Codesigned:       true,
+				ValidSignature:   true,
+				AppleDevelopment: true,
+				HardenedRuntime:  true,
+				TeamID:           "TEAMDEV123",
+				Flags:            0x10000,
+			},
+			wantStatus:    StatusPass,
+			wantDetailSub: "Signed with Apple Development (TEAMDEV123) and Hardened Runtime; using login keychain + LocalAuthentication",
+			wantEmptyRec:  true,
+		},
+		{
+			name: "developer id without hardened runtime warns",
+			sig: BinarySignatureInfo{
+				Inspected:      true,
+				Codesigned:     true,
+				ValidSignature: true,
+				DeveloperID:    true,
+				TeamID:         "4ZRGX438QN",
+				Flags:          0,
+			},
+			wantStatus:    StatusWarn,
+			wantDetailSub: "without Hardened Runtime",
+			wantRecSub:    "bonjoski/tap/locksmith",
+		},
+		{
+			name: "developer id with empty team id warns",
+			sig: BinarySignatureInfo{
+				Inspected:       true,
+				Codesigned:      true,
+				ValidSignature:  true,
+				DeveloperID:     true,
+				HardenedRuntime: true,
+				TeamID:          "",
+				Flags:           0x10000,
+			},
+			wantStatus:    StatusWarn,
+			wantDetailSub: "without Team ID",
+			wantRecSub:    "bonjoski/tap/locksmith",
+		},
+		{
+			name: "untrusted non-apple certificate warns",
+			sig: BinarySignatureInfo{
+				Inspected:       true,
+				Codesigned:      true,
+				ValidSignature:  true,
+				HardenedRuntime: true,
+				TeamID:          "SELF123456",
+				Flags:           0x10000,
+			},
+			wantStatus:    StatusWarn,
+			wantDetailSub: "untrusted/non-Apple certificate",
+			wantRecSub:    "bonjoski/tap/locksmith",
+		},
+		{
+			name: "ad-hoc signed warns with make sign and tap hint",
+			sig: BinarySignatureInfo{
+				Inspected:       true,
+				Codesigned:      true,
+				ValidSignature:  true,
+				AdHoc:           true,
+				HardenedRuntime: true,
+				Flags:           0x10002,
+			},
+			wantStatus:    StatusWarn,
+			wantDetailSub: "ad-hoc signed",
+			wantRecSub:    "make sign",
+		},
+		{
+			name: "unsigned binary warns with make sign and tap hint",
+			sig: BinarySignatureInfo{
+				Inspected:  true,
+				Codesigned: false,
+			},
+			wantStatus:    StatusWarn,
+			wantDetailSub: "unsigned",
+			wantRecSub:    "make sign",
+		},
+		{
+			name: "tampered invalid signature fails",
+			sig: BinarySignatureInfo{
+				Inspected:      true,
+				Codesigned:     true,
+				ValidSignature: false,
+				ValidityStatus: -67061,
+			},
+			wantStatus:    StatusFail,
+			wantDetailSub: "failed validation",
+			wantRecSub:    "bonjoski/tap/locksmith",
+		},
+		{
+			name: "uninspected returns skipped",
+			sig: BinarySignatureInfo{
+				Inspected: false,
+				Detail:    "unable to open executable",
+			},
+			wantStatus:    StatusSkipped,
+			wantDetailSub: "unable to open executable",
+			wantRecSub:    "codesign -dvv",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chk := evaluateMacOSCodeSignature(tc.sig)
+			if chk.ID != "macos-code-signature" || chk.Category != "codesign" {
+				t.Fatalf("unexpected check identity: %+v", chk)
+			}
+			if chk.Status != tc.wantStatus {
+				t.Fatalf("status = %q, want %q (details=%q rec=%q)", chk.Status, tc.wantStatus, chk.Details, chk.Recommendation)
+			}
+			if tc.wantDetailSub != "" && !strings.Contains(chk.Details, tc.wantDetailSub) {
+				t.Fatalf("details = %q, want substring %q", chk.Details, tc.wantDetailSub)
+			}
+			if tc.wantEmptyRec && chk.Recommendation != "" {
+				t.Fatalf("expected empty recommendation on PASS, got %q", chk.Recommendation)
+			}
+			if tc.wantRecSub != "" && !strings.Contains(chk.Recommendation, tc.wantRecSub) {
+				t.Fatalf("recommendation = %q, want substring %q", chk.Recommendation, tc.wantRecSub)
+			}
+			if strings.Contains(chk.Recommendation, "bonjoski/locksmith/locksmith") || strings.Contains(chk.Details, "keychain-access-groups") || strings.Contains(chk.Recommendation, "keychain-access-groups") {
+				t.Fatalf("stale tap or keychain-access-groups reference leaked in check: %+v", chk)
+			}
+		})
+	}
+}

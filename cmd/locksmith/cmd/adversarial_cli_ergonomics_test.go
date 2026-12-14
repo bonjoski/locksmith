@@ -496,13 +496,20 @@ func TestAdversarial_DoctorStrictAndTapHints(t *testing.T) {
 	if v2.Verdict != "VERIFIED" {
 		t.Fatalf("expected clean synthetic doctor verdict VERIFIED, got %q (warnings=%d)", v2.Verdict, v2.Warnings)
 	}
+	foundCodesign := false
 	for _, chk := range v2.Checks {
-		if strings.Contains(chk.Recommendation, "bonjoski/locksmith/locksmith") {
-			t.Fatalf("legacy tap leaked in doctor recommendation: %+v", chk)
+		if chk.ID == "macos-code-signature" {
+			foundCodesign = true
+		}
+		if strings.Contains(chk.Recommendation, "bonjoski/locksmith/locksmith") || strings.Contains(chk.Details, "keychain-access-groups") || strings.Contains(chk.Recommendation, "keychain-access-groups") {
+			t.Fatalf("legacy tap or keychain-access-groups reference leaked in doctor check: %+v", chk)
 		}
 		if chk.ID == "daemon-socket-liveness" && !strings.Contains(chk.Recommendation, "locksmith daemon start") {
 			t.Fatalf("expected 'locksmith daemon start' in daemon recommendation, got %q", chk.Recommendation)
 		}
+	}
+	if !foundCodesign {
+		t.Fatalf("expected macos-code-signature check in doctor report, got %+v", v2.Checks)
 	}
 
 	degraded := &locksmith.DoctorReport{Healthy: true, Warnings: 1, Verdict: "DEGRADED"}
