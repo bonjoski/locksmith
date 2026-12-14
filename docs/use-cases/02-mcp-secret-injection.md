@@ -39,7 +39,7 @@ flowchart LR
 
 ## 4. Prerequisites
 
-1. **Locksmith Installed:** `brew install bonjoski/locksmith/locksmith`.
+1. **Locksmith Installed:** `brew install bonjoski/tap/locksmith`.
 2. **Locksmith Daemon Active:** `locksmith daemon start`.
 3. **Claude Desktop or Cursor:** Installed on workstation.
 

@@ -4,37 +4,39 @@ package locksmith
 
 import (
 	"debug/macho"
-	"encoding/binary"
-	"io"
+	"fmt"
 	"os"
-	"runtime"
+	"path/filepath"
 	"strings"
+
+	"github.com/bonjoski/locksmith/v2/pkg/native"
 )
 
-const (
-	lcCodeSignature           = 0x1d
-	csMagicEmbeddedSignature  = 0xfade0cc0
-	csMagicCodeDirectory      = 0xfade0c02
-	csMagicEmbeddedEntitle    = 0xfade7171
-	csSlotCodeDirectory       = 0
-	csSlotEntitlements        = 5
-	csAdhocFlag               = 0x0002
-	maxCodeSignatureBlobBytes = 16 << 20
-)
-
-// BinarySignatureInfo summarizes read-only Mach-O code signature and entitlement state.
+// BinarySignatureInfo summarizes read-only Mach-O code signature and Hardened Runtime state.
 type BinarySignatureInfo struct {
 	Inspected               bool
 	Codesigned              bool
+	ValidSignature          bool
 	AdHoc                   bool
+	HardenedRuntime         bool
+	DeveloperID             bool
+	AppleDevelopment        bool
+	TeamID                  string
+	Identifier              string
+	Authority               string
+	Flags                   uint32
+	ValidityStatus          int32
 	HasKeychainEntitlements bool
 	EntitlementsFound       bool
 	Detail                  string
 }
 
-// InspectExecutableSignature inspects the running Mach-O binary's embedded LC_CODE_SIGNATURE
-// blob purely in-process (read-only, zero subprocesses, zero Touch ID prompts).
+// InspectExecutableSignature inspects the running Mach-O binary's code signature via
+// Apple Security.framework (read-only, zero subprocesses, zero Touch ID prompts).
 func InspectExecutableSignature(exePath string) BinarySignatureInfo {
+	if strings.ContainsRune(exePath, 0) {
+		return BinarySignatureInfo{Detail: "invalid executable path"}
+	}
 	if strings.TrimSpace(exePath) == "" {
 		var err error
 		exePath, err = os.Executable()
@@ -43,144 +45,101 @@ func InspectExecutableSignature(exePath string) BinarySignatureInfo {
 		}
 	}
 
-	f, err := os.Open(exePath) // #nosec G304 -- inspects self executable or caller-supplied binary path read-only
+	resolved, err := filepath.EvalSymlinks(exePath)
+	if err != nil {
+		resolved = filepath.Clean(exePath)
+	}
+
+	fi, err := os.Stat(resolved)
 	if err != nil {
 		return BinarySignatureInfo{Detail: "unable to open executable"}
 	}
-	defer func() { _ = f.Close() }()
-
-	mf, sliceOffset, err := openMachOForCurrentArch(f)
-	if err != nil {
+	if !fi.Mode().IsRegular() {
 		return BinarySignatureInfo{Detail: "not a readable Mach-O executable"}
 	}
-	defer func() { _ = mf.Close() }()
 
-	dataOff, dataSize, ok := findCodeSignatureCommand(mf)
-	if !ok || dataSize == 0 || dataSize > maxCodeSignatureBlobBytes {
+	if !isMachOFile(resolved) {
+		return BinarySignatureInfo{Detail: "not a readable Mach-O executable"}
+	}
+
+	nativeInfo := native.InspectCodeSignature(resolved)
+	if !nativeInfo.Inspected {
+		detail := nativeInfo.Error
+		if detail == "" {
+			detail = "Mach-O code signature blob could not be parsed"
+		}
 		return BinarySignatureInfo{
-			Inspected:  true,
-			Codesigned: false,
-			Detail:     "Mach-O executable has no embedded LC_CODE_SIGNATURE",
+			Inspected:      true,
+			Codesigned:     true,
+			ValidSignature: false,
+			ValidityStatus: nativeInfo.ValidityStatus,
+			Detail:         detail,
 		}
 	}
 
-	blob := make([]byte, dataSize)
-	if _, err := f.ReadAt(blob, sliceOffset+int64(dataOff)); err != nil && err != io.EOF {
-		return BinarySignatureInfo{
-			Inspected: true,
-			Detail:    "failed to read LC_CODE_SIGNATURE blob",
-		}
+	info := BinarySignatureInfo{
+		Inspected:               true,
+		Codesigned:              nativeInfo.Codesigned,
+		ValidSignature:          nativeInfo.ValidSignature,
+		AdHoc:                   nativeInfo.AdHoc,
+		HardenedRuntime:         nativeInfo.HardenedRuntime,
+		DeveloperID:             nativeInfo.DeveloperID,
+		AppleDevelopment:        nativeInfo.AppleDevelopment,
+		TeamID:                  nativeInfo.TeamID,
+		Identifier:              nativeInfo.Identifier,
+		Authority:               nativeInfo.Authority,
+		Flags:                   nativeInfo.Flags,
+		ValidityStatus:          nativeInfo.ValidityStatus,
+		HasKeychainEntitlements: nativeInfo.HasKeychainEntitlements,
+		EntitlementsFound:       nativeInfo.EntitlementsFound,
 	}
-
-	return parseSuperBlob(blob)
+	info.Detail = describeSignatureInfo(info)
+	return info
 }
 
-func openMachOForCurrentArch(r io.ReaderAt) (*macho.File, int64, error) {
-	if mf, err := macho.NewFile(r); err == nil {
-		return mf, 0, nil
-	}
-	ff, err := macho.NewFatFile(r)
+func isMachOFile(path string) bool {
+	f, err := os.Open(path) // #nosec G304 -- inspects self executable or caller-supplied binary path read-only
 	if err != nil {
-		return nil, 0, err
+		return false
 	}
-	defer func() { _ = ff.Close() }()
+	defer func() { _ = f.Close() }()
 
-	wantCPU := macho.CpuArm64
-	if runtime.GOARCH == "amd64" {
-		wantCPU = macho.CpuAmd64
+	if mf, err := macho.NewFile(f); err == nil {
+		_ = mf.Close()
+		return true
 	}
-	for _, arch := range ff.Arches {
-		if arch.Cpu == wantCPU {
-			mf, err := macho.NewFile(io.NewSectionReader(r, int64(arch.Offset), int64(arch.Size)))
-			return mf, int64(arch.Offset), err
-		}
+	if ff, err := macho.NewFatFile(f); err == nil {
+		_ = ff.Close()
+		return true
 	}
-	if len(ff.Arches) > 0 {
-		arch := ff.Arches[0]
-		mf, err := macho.NewFile(io.NewSectionReader(r, int64(arch.Offset), int64(arch.Size)))
-		return mf, int64(arch.Offset), err
-	}
-	return nil, 0, io.ErrUnexpectedEOF
-}
-
-func findCodeSignatureCommand(mf *macho.File) (dataOff uint32, dataSize uint32, ok bool) {
-	for _, load := range mf.Loads {
-		raw := load.Raw()
-		if len(raw) < 16 {
-			continue
-		}
-		cmd := mf.ByteOrder.Uint32(raw[0:4])
-		if cmd == lcCodeSignature {
-			return mf.ByteOrder.Uint32(raw[8:12]), mf.ByteOrder.Uint32(raw[12:16]), true
-		}
-	}
-	return 0, 0, false
-}
-
-func applySuperBlobSlot(info *BinarySignatureInfo, blob []byte, slotType uint32, slotOff int) {
-	if slotOff < 0 || slotOff+8 > len(blob) {
-		return
-	}
-	slotMagic := binary.BigEndian.Uint32(blob[slotOff : slotOff+4])
-	slotLen := int(binary.BigEndian.Uint32(blob[slotOff+4 : slotOff+8]))
-	if slotLen < 8 || slotOff+slotLen > len(blob) {
-		return
-	}
-	switch slotType {
-	case csSlotCodeDirectory:
-		if slotMagic == csMagicCodeDirectory {
-			info.Codesigned = true
-			if slotOff+16 <= len(blob) {
-				info.AdHoc = (binary.BigEndian.Uint32(blob[slotOff+12:slotOff+16]) & csAdhocFlag) != 0
-			}
-		}
-	case csSlotEntitlements:
-		if slotMagic == csMagicEmbeddedEntitle {
-			info.EntitlementsFound = true
-			plist := string(blob[slotOff+8 : slotOff+slotLen])
-			if strings.Contains(plist, "keychain-access-groups") || strings.Contains(plist, "com.apple.security.keychain") {
-				info.HasKeychainEntitlements = true
-			}
-		}
-	}
+	return false
 }
 
 func describeSignatureInfo(info BinarySignatureInfo) string {
 	if !info.Codesigned {
 		return "Mach-O binary is unsigned"
 	}
-	if info.HasKeychainEntitlements {
-		return "Mach-O binary is codesigned with keychain-access-groups entitlement"
+	if !info.ValidSignature {
+		return fmt.Sprintf("Mach-O code signature failed validation (OSStatus %d)", info.ValidityStatus)
 	}
 	if info.AdHoc {
-		return "Mach-O binary is ad-hoc signed without keychain-access-groups entitlement"
-	}
-	return "Mach-O binary is codesigned without keychain-access-groups entitlement"
-}
-
-func parseSuperBlob(blob []byte) BinarySignatureInfo {
-	info := BinarySignatureInfo{Inspected: true}
-	if len(blob) < 12 {
-		info.Detail = "truncated code signature SuperBlob"
-		return info
-	}
-	if binary.BigEndian.Uint32(blob[0:4]) != csMagicEmbeddedSignature {
-		info.Detail = "unexpected code signature SuperBlob magic"
-		return info
-	}
-	count := binary.BigEndian.Uint32(blob[8:12])
-	if count > 64 {
-		count = 64
-	}
-	for i := uint32(0); i < count; i++ {
-		idxOff := 12 + int(i)*8
-		if idxOff+8 > len(blob) {
-			break
+		if info.HardenedRuntime {
+			return "Mach-O binary is ad-hoc signed (Hardened Runtime enabled, no Team ID)"
 		}
-		slotType := binary.BigEndian.Uint32(blob[idxOff : idxOff+4])
-		slotOff := int(binary.BigEndian.Uint32(blob[idxOff+4 : idxOff+8]))
-		applySuperBlobSlot(&info, blob, slotType, slotOff)
+		return "Mach-O binary is ad-hoc signed (no Team ID)"
 	}
-	info.Detail = describeSignatureInfo(info)
-	return info
+	if info.DeveloperID || info.AppleDevelopment {
+		certKind := "Developer ID"
+		if info.AppleDevelopment && !info.DeveloperID {
+			certKind = "Apple Development"
+		}
+		if info.TeamID != "" && info.HardenedRuntime {
+			return fmt.Sprintf("Signed with %s (%s) and Hardened Runtime; using login keychain + LocalAuthentication", certKind, info.TeamID)
+		}
+		if info.TeamID == "" {
+			return fmt.Sprintf("Signed with %s without Team ID (flags=0x%x)", certKind, info.Flags)
+		}
+		return fmt.Sprintf("Signed with %s (%s) without Hardened Runtime (flags=0x%x, missing 0x10000(runtime))", certKind, info.TeamID, info.Flags)
+	}
+	return fmt.Sprintf("Mach-O binary is signed with an untrusted/non-Apple certificate (TeamID=%q, flags=0x%x)", info.TeamID, info.Flags)
 }

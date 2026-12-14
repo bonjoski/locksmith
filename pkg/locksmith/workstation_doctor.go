@@ -36,7 +36,7 @@ const (
 // DoctorCheck represents one itemized workstation hygiene or readiness diagnostic.
 type DoctorCheck struct {
 	ID             string      `json:"id"`
-	Category       string      `json:"category"` // "hygiene" | "enclave" | "entitlements" | "sockets"
+	Category       string      `json:"category"` // "hygiene" | "enclave" | "codesign" | "sockets"
 	Status         CheckStatus `json:"status"`
 	Title          string      `json:"title"`
 	Details        string      `json:"details"`
@@ -144,7 +144,7 @@ func RunWorkstationDoctor(homeDir string) (*WorkstationDoctorReport, error) {
 }
 
 // RunDoctor performs a read-only, itemized audit covering the 5 workstation credential hygiene checks
-// plus local hardware enclave availability, macOS keychain-access-groups entitlements, and
+// plus local hardware enclave availability, macOS code signature & hardened runtime, and
 // daemon / SPIFFE Unix socket liveness. It NEVER displays raw secret values and NEVER triggers Touch ID.
 func RunDoctor(opts DoctorOptions) (*DoctorReport, error) {
 	realHome, _ := os.UserHomeDir()
@@ -240,7 +240,7 @@ func RunDoctor(opts DoctorOptions) (*DoctorReport, error) {
 	// Local readiness checks (read-only, zero Touch ID prompts, honest SKIPPED when unprobed)
 	report.Checks = append(report.Checks,
 		checkEnclaveHardwareAvailability(opts.NonInteractive, homeOverridden),
-		checkMacOSKeychainEntitlements(opts.ExecutablePath, opts.NonInteractive, homeOverridden),
+		checkMacOSCodeSignature(opts.ExecutablePath, opts.NonInteractive, homeOverridden),
 		checkDaemonSocketLiveness(homeDir, homeOverridden),
 		checkSpiffeSocketLiveness(homeDir),
 	)
@@ -287,39 +287,89 @@ func checkEnclaveHardwareAvailability(nonInteractive, homeOverridden bool) Docto
 	return check
 }
 
-func checkMacOSKeychainEntitlements(exePath string, nonInteractive, homeOverridden bool) DoctorCheck {
+func checkMacOSCodeSignature(exePath string, nonInteractive, homeOverridden bool) DoctorCheck {
 	check := DoctorCheck{
-		ID:       "macos-keychain-entitlements",
-		Category: "entitlements",
-		Title:    "macOS keychain-access-groups entitlements",
+		ID:       "macos-code-signature",
+		Category: "codesign",
+		Title:    "macOS code signature & hardened runtime",
 	}
 	if runtime.GOOS != "darwin" {
 		check.Status = StatusSkipped
-		check.Details = fmt.Sprintf("macOS keychain-access-groups entitlement check does not apply on %s", runtime.GOOS)
+		check.Details = fmt.Sprintf("macOS code signature check does not apply on %s", runtime.GOOS)
 		return check
 	}
 	if nonInteractive && homeOverridden {
 		check.Status = StatusSkipped
-		check.Details = "macOS entitlement attestation skipped in headless synthetic-HOME run"
-		check.Recommendation = "Run 'locksmith doctor' against the installed Homebrew binary to verify codesigned entitlements"
+		check.Details = "macOS code signature verification skipped in headless synthetic-HOME run"
+		check.Recommendation = "Run 'locksmith doctor' against the installed Homebrew binary to verify Developer ID code signing"
 		return check
 	}
-	sig := InspectExecutableSignature(exePath)
-	if !sig.Inspected {
+	return evaluateMacOSCodeSignature(InspectExecutableSignature(exePath))
+}
+
+func evaluateMacOSCodeSignature(sig BinarySignatureInfo) DoctorCheck {
+	check := DoctorCheck{
+		ID:       "macos-code-signature",
+		Category: "codesign",
+		Title:    "macOS code signature & hardened runtime",
+	}
+	const fixLocalOrTap = "Run 'make sign' (for local source builds) or reinstall from 'brew reinstall bonjoski/tap/locksmith'"
+
+	switch {
+	case !sig.Inspected:
 		check.Status = StatusSkipped
-		check.Details = sig.Detail
-		check.Recommendation = "Inspect codesigning with 'codesign -d --entitlements :- $(which locksmith)'"
-		return check
+		check.Details = detailOrFallback(sig.Detail, "Unable to inspect Mach-O code signature")
+		check.Recommendation = "Inspect codesigning with 'codesign -dvv $(which locksmith)'"
+	case sig.Codesigned && !sig.ValidSignature:
+		check.Status = StatusFail
+		check.Details = detailOrFallback(sig.Detail, fmt.Sprintf("Mach-O code signature failed validation (OSStatus %d)", sig.ValidityStatus))
+		check.Recommendation = "Code signature failed validation; reinstall via 'brew reinstall bonjoski/tap/locksmith' or rebuild and run 'make sign'"
+	case !sig.Codesigned:
+		check.Status = StatusWarn
+		check.Details = detailOrFallback(sig.Detail, "Mach-O binary is unsigned")
+		check.Recommendation = fixLocalOrTap
+	case sig.AdHoc:
+		check.Status = StatusWarn
+		check.Details = detailOrFallback(sig.Detail, "Mach-O binary is ad-hoc signed (no Team ID)")
+		check.Recommendation = fixLocalOrTap
+	case sig.DeveloperID || sig.AppleDevelopment:
+		applyAppleSignedEvaluation(&check, sig, fixLocalOrTap)
+	default:
+		check.Status = StatusWarn
+		check.Details = detailOrFallback(sig.Detail, fmt.Sprintf("Mach-O binary is signed with an untrusted/non-Apple certificate (TeamID=%q, flags=0x%x)", sig.TeamID, sig.Flags))
+		check.Recommendation = "Sign with an Apple Developer ID / Apple Development certificate via 'make sign' (for local source builds) or reinstall from 'brew reinstall bonjoski/tap/locksmith'"
 	}
-	if sig.HasKeychainEntitlements {
+	return check
+}
+
+func applyAppleSignedEvaluation(check *DoctorCheck, sig BinarySignatureInfo, fixHint string) {
+	certKind := appleCertKind(sig)
+	if sig.TeamID != "" && sig.HardenedRuntime {
 		check.Status = StatusPass
-		check.Details = sig.Detail
-		return check
+		check.Details = fmt.Sprintf("Signed with %s (%s) and Hardened Runtime; using login keychain + LocalAuthentication", certKind, sig.TeamID)
+		return
 	}
 	check.Status = StatusWarn
-	check.Details = sig.Detail
-	check.Recommendation = "Install signed release via 'brew install bonjoski/tap/locksmith' (Developer ID signed; ad-hoc 'make sign' lacks persistent trust)"
-	return check
+	fallback := fmt.Sprintf("Signed with %s (%s) without Hardened Runtime (flags=0x%x, missing 0x10000(runtime))", certKind, sig.TeamID, sig.Flags)
+	if sig.TeamID == "" {
+		fallback = fmt.Sprintf("Signed with %s without Team ID (flags=0x%x)", certKind, sig.Flags)
+	}
+	check.Details = detailOrFallback(sig.Detail, fallback)
+	check.Recommendation = fixHint
+}
+
+func appleCertKind(sig BinarySignatureInfo) string {
+	if sig.AppleDevelopment && !sig.DeveloperID {
+		return "Apple Development"
+	}
+	return "Developer ID"
+}
+
+func detailOrFallback(detail, fallback string) string {
+	if detail != "" {
+		return detail
+	}
+	return fallback
 }
 
 func checkDaemonSocketLiveness(homeDir string, homeOverridden bool) DoctorCheck {

@@ -18,7 +18,7 @@ var (
 var doctorCmd = &cobra.Command{
 	Use:           "doctor",
 	GroupID:       GroupDiagnostics,
-	Short:         "[Agent-Safe] Audit workstation credential hygiene, enclave, entitlements, and sockets",
+	Short:         "[Agent-Safe] Audit workstation credential hygiene, enclave, code signing, and sockets",
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {

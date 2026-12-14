@@ -30,8 +30,8 @@ When working in `locksmith`, you act as the **Lead Cryptographic Engineer & Biom
    - Sensitive credentials and private keys residing in RAM must be fragmented across non-contiguous heap allocations (`pkg/slice`) and actively scrubbed via `memclr` / `runtime.KeepAlive` upon lease termination or process exit.
 5. **Fail-Closed Security:**
    - Any hardware enclave failure, signature mismatch, or expired lease must abort execution with exit code 1. Never fall back to insecure plaintext storage.
-6. **macOS Codesigning Entitlements:**
-   - Distribution formulae and binaries must preserve the `keychain-access-groups` and `com.apple.security.keychain` entitlements to interact with the macOS Secure Enclave.
+6. **macOS Codesigning & Hardened Runtime:**
+   - Standalone macOS CLI binaries distributed via Homebrew must be signed with Developer ID Application + Hardened Runtime (`flags=0x10000(runtime)`), using the login keychain + `LAContext` (`LocalAuthentication`) and CryptoKit Secure Enclave. Do **not** embed restricted `keychain-access-groups` entitlements on unbundled Mach-O CLI binaries without an embedded `.provisionprofile` (AMFI will immediately `SIGKILL` the binary at launch).
 
 ---
 
