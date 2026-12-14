@@ -24,7 +24,7 @@ var (
 var daemonCmd = &cobra.Command{
 	Use:     "daemon",
 	GroupID: GroupIdentity,
-	Short:   "[Agent-Safe] Manage the resident Locksmith Ephemeral Lease Manager daemon (start|status|health|stop|gc)",
+	Short:   "[Agent-Safe: Opaque] Manage the resident Locksmith Ephemeral Lease Manager daemon (start|status|health|stop|gc)",
 	Long: `Starts or manages the Locksmith background IPC daemon on a local UNIX socket.
 The daemon manages ephemeral credential leases for Aegisbox, Airlock, and agentic runtimes,
 performing non-interactive secret checkouts, SPIFFE workload authorization, process liveness

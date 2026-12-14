@@ -26,7 +26,7 @@ var awsCredsTTLSeconds int
 var awsCredsCmd = &cobra.Command{
 	Use:     "aws-creds <profile>",
 	GroupID: GroupPlugins,
-	Short:   "[Agent-Safe] Emit AWS CLI credential_process JSON backed by Locksmith",
+	Short:   "[Plugin: Raw-Stdout] Emit AWS CLI credential_process JSON backed by Locksmith",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		profile := strings.TrimSpace(args[0])

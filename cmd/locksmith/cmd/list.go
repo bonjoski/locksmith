@@ -17,9 +17,9 @@ var listCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	GroupID: GroupCoreSecrets,
-	Short:   "[Agent-Safe] List stored secret keys (values redacted; alias: ls)",
-	Long:  "List stored secrets. By default this shows a concise table. Use --details to show full metadata for each secret, including secret type, owner app, source URL, and metadata map. Detailed metadata is returned from listing/cache paths and does not perform per-key secret reads.",
-	Args:  cobra.NoArgs,
+	Short:   "[Agent-Safe: Opaque] List stored secret keys (values redacted; alias: ls)",
+	Long:    "List stored secrets. By default this shows a concise table. Use --details to show full metadata for each secret, including secret type, owner app, source URL, and metadata map. Detailed metadata is returned from listing/cache paths and does not perform per-key secret reads.",
+	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		items, err := ls.ListWithMetadata()
 		if err != nil {

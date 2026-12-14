@@ -1,58 +1,66 @@
-# Locksmith (v3.6.3)
+# Locksmith (v3.6.4)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
 ## Core Capabilities
 - Native Hardware Biometrics: Bridges developer and agent workflows with Apple Secure Enclave (Touch ID / Apple Watch), Windows Hello, and Linux TPM2/Secret Service.
 - Sovereign SPIFFE CA & Workload API: Issues short-lived dual-root X.509 SVIDs (ECDSA P-384 + ML-DSA-87, `spiffe://bonjoski/agent/...`) for mTLS mutual authentication between autonomous agents and proxies via `locksmith ca`.
-- Zero-Exposure UB-MCP-v1 Server: Exposes `locksmith_checkout_lease` (opaque single-use `lease_id` handles with zero raw secret bytes in LLM context), `locksmith_list_secrets` (key names only), and `locksmith_get_secret` (disabled by default for agents with `exit_code: 40`; opt-in via `--allow-raw-agent-secrets`).
+- Zero-Exposure UB-MCP-v1 Server: Exposes `locksmith_checkout_lease(secret_key, consumer, ttl_seconds)` (opaque single-use `lease_id` handles with zero raw secret bytes in LLM context), `locksmith_list_secrets()` (key names only), and `locksmith_get_secret(secret_key)` (disabled by default for agents with `exit_code: 40`; opt-in via `--allow-raw-agent-secrets`).
 - Ephemeral Execution Injection: In-memory FD-3 slicing (`locksmith slice` / `locksmith run --slice`) leaves zero plaintext in process environment tables; `locksmith run`, `locksmith exec`, `locksmith env`, and `summon-locksmith` inject into process environments when required.
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
-- UB-CLI-v2 Global Ergonomics: Persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` (deterministic exit `82` with live fix-forward hints) across all commands.
+- 3-Tier Safety Badges & `UB-CLI-v2`: Commands distinguish `[Agent-Safe: Opaque]`, `[Plugin: Raw-Stdout]`, and `[Human-Interactive]`; persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` flags emit structured errors.
 
-## CLI Reference (Grouped — v3.6.3)
+## CLI Reference (Grouped — v3.6.4)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
 - `locksmith get <key> [--json] [-n]`: [Human-Interactive] Retrieve a secret value from the biometric vault.
-- `locksmith list [--details] [--json]` (alias `ls`): [Agent-Safe] List stored secret keys (values redacted).
+- `locksmith list [--details] [--json]` (alias `ls`): [Agent-Safe: Opaque] List stored secret keys (values redacted).
+- `locksmith exists <key> [--json]`: [Agent-Safe: Opaque] Check whether a secret key exists without printing secret bytes (`exit 0` present, `1` missing).
 - `locksmith delete <key>` (alias `rm`): [Human-Interactive] Remove a secret from the biometric vault.
 - `locksmith migrate [env-file] [--dry-run] [--json] [--shred|--keep-source]`: [Human-Interactive] Symlink-safe `.env` import into keychain (`project/<repo>/<KEY>`), read-back value-equality verification, `.gitignore` hardening, and opt-in zero-overwrite shred (`--shred=false` by default).
 
 ### 2. Execution & Injection
-- `locksmith slice [secret-key] [--] <cmd>`: [Agent-Safe] Execute a command with secrets injected via inherited FD-3 memory slice (zero env vars).
+- `locksmith slice [secret-key] [--] <cmd>`: [Agent-Safe: Opaque] Execute a command with secrets injected via inherited FD-3 memory slice (zero env vars).
 - `locksmith run [--env-file <path>] [--slice [key]] [--] <cmd>`: [Human-Interactive] Execute a command with env-var secrets (or FD-3 with `--slice`).
 - `locksmith exec <integration> [--] [args...]`: [Human-Interactive] Run a configured integration (`gh`, `glab`, custom) with env-var secrets.
 - `locksmith env`: [Human-Interactive] Export configured `shell.env` secrets as shell environment variables (`eval "$(locksmith env)"`).
 - `locksmith docker-build --secret <id>=<vault-key> [--buildx] [--allow-remote-daemon] -- [docker args...]`: [Human-Interactive] Run Docker BuildKit with ephemeral `--mount=type=secret` injection (zero disk residue, default-deny caller `--secret`/`--ssh`/`--builder`/`-H`/`--config`, pins local daemon/builder by default, zero `--build-arg` smuggling).
 
 ### 3. Workstation Plugins
-- `locksmith agent <start|add|migrate|keygen>`: [Agent-Safe] Peer-attested `0600` SSH/GPG agent, Secure Enclave P-256 keygen, and verified key migration (`--shred` / `--keep-source`).
-- `locksmith aws-creds <profile>`: [Agent-Safe] Emit AWS CLI `credential_process` JSON backed by Locksmith.
-- `locksmith credential <get|store|erase>`: [Agent-Safe] Git credential helper (`git-credential-locksmith`).
-- `locksmith docker-cred <get|store|erase|list>`: [Agent-Safe] Docker credential helper (`docker-credential-locksmith`) eliminating plaintext `~/.docker/config.json` auths.
-- `locksmith git-sign`: [Agent-Safe] Hardware-enclosed Git signing helper (drop-in `git gpg.program`).
-- `locksmith kube-token <cluster>`: [Agent-Safe] Emit Kubernetes `ExecCredential` JSON from Locksmith.
+- `locksmith agent <start|add|migrate|keygen|status|health|env|stop|gc> [--socket <path>] [--json]`: [Agent-Safe: Opaque] Peer-attested `0600` SSH agent, Secure Enclave P-256 keygen, verified key migration, and read-only socket lifecycle/env helpers.
+- `locksmith aws-creds <profile>`: [Plugin: Raw-Stdout] Emit AWS CLI `credential_process` JSON backed by Locksmith.
+- `locksmith credential <get|store|erase>`: [Plugin: Raw-Stdout] Git credential helper (`git-credential-locksmith`).
+- `locksmith docker-cred <get|store|erase|list>`: [Plugin: Raw-Stdout] Docker credential helper (`docker-credential-locksmith`) eliminating plaintext `~/.docker/config.json` auths.
+- `locksmith git-sign`: [Agent-Safe: Opaque] Hardware-enclosed Git signing helper (drop-in `git gpg.program`).
+- `locksmith kube-token <cluster>`: [Plugin: Raw-Stdout] Emit Kubernetes `ExecCredential` JSON from Locksmith.
 
 ### 4. Identity, CA & Leases
 - `locksmith ca <init|issue|trust|status|container-export|derive-bridge-token|serve-spiffe>`: [Human-Interactive] Sovereign Dual-Root CA (ECDSA P-384 + ML-DSA-87) and SPIFFE Workload API server.
-- `locksmith daemon [start|status|health|stop|gc] [--json]`: [Agent-Safe] Run or manage the resident Ephemeral Lease Manager daemon (read-only status/health probes, authenticated stop, and `Lstat`/`ModeSocket`/`0600`/`flock`-guarded stale socket GC).
+- `locksmith daemon [start|status|health|stop|gc] [--json]`: [Agent-Safe: Opaque] Run or manage the resident Ephemeral Lease Manager daemon (read-only status/health probes, authenticated stop, and `Lstat`/`ModeSocket`/`0600`/`flock`-guarded stale socket GC).
 - `locksmith rotate [key|--all]`: [Human-Interactive] Rotate secrets using configured in-process Go rotators.
-- `locksmith sign-assertion`: [Agent-Safe] Synthesize hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertions.
+- `locksmith sign-assertion`: [Agent-Safe: Opaque] Synthesize hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertions.
 - `locksmith step-up [--status|--revoke|--challenge <desc>|--verify <tok>] [--json]`: [Human-Interactive] Trigger native biometric challenge or non-interactively inspect/revoke active lease TTL (`--status` / `--revoke`, zero Touch ID prompts).
-- `locksmith token get <key>`: [Human-Interactive] Token management alias for `get`.
 
 ### 5. Agent MCP, UI & Diagnostics
-- `locksmith mcp [--allow-raw-agent-secrets]`: [Agent-Safe] Launch stdio `UB-MCP-v1` server (`locksmith_checkout_lease`, `locksmith_list_secrets`, `locksmith_get_secret`).
+- `locksmith mcp [--allow-raw-agent-secrets]`: [Agent-Safe: Opaque] Launch stdio `UB-MCP-v1` server (`locksmith_checkout_lease`, `locksmith_list_secrets`, `locksmith_get_secret`).
 - `locksmith cockpit [-d]`: [Human-Interactive] Launch the Locksmith Cockpit desktop application.
-- `locksmith doctor [--json] [--strict] [--home <dir>]`: [Agent-Safe] Itemized read-only audit of workstation credential hygiene (SSH, cloud, package, MCP, shell history) plus hardware enclave, macOS code signature & hardened runtime, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, `VERIFIED`/`DEGRADED` verdict, `--strict` fails closed on warnings, zero Touch ID prompts).
+- `locksmith doctor [--json] [--strict] [--home <dir>]`: [Agent-Safe: Opaque] Itemized read-only audit of workstation credential hygiene, hardware enclave, macOS code signature & hardened runtime, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, `VERIFIED`/`DEGRADED` verdict, `--strict` fails closed on warnings, zero Touch ID prompts).
 - `locksmith integrations <aliases|doctor|migrate|scrub>`: [Human-Interactive] Scan, migrate, and scrub plaintext tokens in CLI integration configs.
-- `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts).
-- `locksmith version [--json]`: [Agent-Safe] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).
+- `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe: Opaque] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts).
+- `locksmith version [--json]`: [Agent-Safe: Opaque] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).
+
+## Canonical Exit Codes
+- `0`: Success (or `exists` key found).
+- `1`: Runtime error, unhealthy daemon/agent check, or missing `exists` key.
+- `2`: Usage / invalid flag / symlink or unsafe socket path validation error (`UB-CLI-v2 FixForwardError`).
+- `40`: Fail-closed raw-secret MCP policy block (`locksmith_get_secret` without `--allow-raw-agent-secrets`).
+- `82`: Biometric authentication or active lease required in `--non-interactive` / headless SSH / CI mode (use `locksmith step-up --status`, `locksmith daemon start`, `locksmith slice`, or MCP `locksmith_checkout_lease`).
 
 ## Key Sockets, Wire Actions & Docs
 - Control Socket: `~/.locksmith/locksmithd.sock` (compat symlink `~/.locksmith/locksmith.sock`, mode `0600`)
+- SSH Agent Socket: `~/.locksmith/ssh-agent.sock` (mode `0600`, peer-caller attested)
 - SPIFFE Socket: `~/.locksmith/spiffe.sock` (mode `0600`)
 - UDS IPC Actions: `ping`, `status`, `revoke_all`, `shutdown`, `request_lease`, `revoke_lease`, `create_session`, `revoke_session`, `list_leases`, `sign_dsse`, `get_session_pubkey`, `mint_opaque_lease`, `redeem_opaque_lease`
 - Installation (macOS): `brew tap bonjoski/tap && brew install bonjoski/tap/locksmith` (legacy mirror: `bonjoski/locksmith`)
-- Documentation: `README.md`, `AGENTS.md`, `docs/use-cases/README.md`
+- Documentation: `README.md`, `AGENTS.md`, `docs/use-cases/README.md`, `docs/use-cases/07-workstation-credential-plugins.md`

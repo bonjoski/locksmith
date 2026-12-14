@@ -14,9 +14,9 @@ import (
 var credentialCmd = &cobra.Command{
 	Use:     "credential <get|store|erase>",
 	GroupID: GroupPlugins,
-	Short:   "[Agent-Safe] Git credential helper capability",
-	Long:  "Acts as a Git credential helper by reading key=value pairs from stdin and returning matching credentials on stdout.",
-	Args:  cobra.ExactArgs(1),
+	Short:   "[Plugin: Raw-Stdout] Git credential helper capability",
+	Long:    "Acts as a Git credential helper by reading key=value pairs from stdin and returning matching credentials on stdout.",
+	Args:    cobra.ExactArgs(1),
 	PreRun: func(cmd *cobra.Command, args []string) {
 		if ls != nil && ls.Options.AuditIdentity == "" {
 			ls.Options.AuditIdentity = "git-credential"

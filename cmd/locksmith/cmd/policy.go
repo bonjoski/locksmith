@@ -16,7 +16,7 @@ func init() {
 func newPolicyCmd() *cobra.Command {
 	policyCmd := &cobra.Command{
 		Use:           "policy",
-		Short:         "[Agent-Safe] PPMS v1 policy manifest and EPVP v1 delegated validation (zero Touch ID)",
+		Short:         "[Agent-Safe: Opaque] PPMS v1 policy manifest and EPVP v1 delegated validation (zero Touch ID)",
 		GroupID:       GroupDiagnostics,
 		SilenceUsage:  true,
 		SilenceErrors: true,

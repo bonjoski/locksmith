@@ -427,7 +427,7 @@ func verifyGroupedCleanHelp(t *testing.T) {
 	for _, want := range []string{
 		"Core Secrets:", "Execution & Injection:", "Workstation Plugins:",
 		"Identity, CA & Leases:", "Agent MCP, UI & Diagnostics:",
-		"[Agent-Safe]", "[Human-Interactive]", "FD-3",
+		"[Agent-Safe: Opaque]", "[Plugin: Raw-Stdout]", "[Human-Interactive]", "FD-3",
 	} {
 		if !strings.Contains(helpText, want) {
 			t.Errorf("expected %q in root --help output", want)

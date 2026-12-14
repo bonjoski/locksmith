@@ -45,42 +45,8 @@ GIT_CONFIG_GLOBAL=/dev/null brew tap bonjoski/tap
 
 1. **Install signed binaries:** `brew install bonjoski/tap/locksmith` (verify provenance with `locksmith version --json`).
 2. **Audit your workstation & enclave (read-only, zero Touch ID prompts):** `locksmith doctor` (or `locksmith doctor --json`).
-3. **Preview & migrate a plaintext `.env` safely:** `locksmith migrate .env --dry-run`, then `locksmith migrate .env` (retains `.env` by default so you can verify with `locksmith list --details` or `locksmith env`; pass `--shred` for read-back value-verified removal).
+3. **Preview & migrate a plaintext `.env` safely:** `locksmith migrate .env --dry-run`, then `locksmith migrate .env` (retains `.env` by default so you can verify with `locksmith exists <KEY>`, `locksmith list --details`, or `locksmith env`; pass `--shred` for read-back value-verified removal).
 4. **Run commands with zero plaintext secrets on disk:** `locksmith slice -- <your-cmd>` (FD-3 memory slice, zero env vars) or `locksmith run -- <your-cmd>` (ephemeral env injection). See [**`docs/use-cases/README.md`**](docs/use-cases/README.md) for full end-to-end recipes.
-
-## Library Usage (Go Module)
-
-Locksmith ships one fully functional release profile. Official release binaries include full secret lifecycle functionality (read, write, delete, rotate).
-
-The `locksmith_admin` build tag is an internal compile-time mechanism used in source builds and tests. It is not a separate product edition.
-
-> [!WARNING]
-> While Locksmith can be used as a Go module, the **Homebrew CLI** is the recommended way to interact with the vault on macOS. 
-> Using it as a library requires your host application to have specific signing entitlements to access the macOS Keychain, which can lead to `Permission Denied` errors if not handled correctly.
-
-When importing as a Go module, your build profile determines which compile-time guarded methods are included.
-
-
-
-
-### macOS Prerequisites
-- macOS 13+ (Apple Silicon or T2 Intel) with Touch ID or Apple Watch support.
-- Go v1.27.5+ (when building from source).
-- Xcode Command Line Tools (`xcode-select --install`).
-- An Apple Developer ID or Apple Development certificate with Hardened Runtime (`flags=0x10000(runtime)`) is recommended for persistent login Keychain + `LocalAuthentication` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development. Standalone CLI binaries must not embed restricted `keychain-access-groups` entitlements without an embedded `.provisionprofile`.
-
-### Windows Prerequisites
-- Windows 10/11 with Windows Hello support.
-- Go 1.27.5.
-
-### Build from Source
-```bash
-git clone https://github.com/bonjoski/locksmith.git
-cd locksmith
-make build
-make sign
-# Binaries are now located in bin/
-```
 
 ---
 
@@ -92,14 +58,48 @@ Every primary developer use case is backed by dedicated, copy-pasteable recipes 
 | :--- | :--- | :--- |
 | **Touch ID Secrets Checkout** | Retrieve hardware-protected secrets into RAM with Touch ID:<br/>`locksmith get OPENAI_API_KEY` | [Guide](docs/use-cases/01-touch-id-secret-checkout.md) |
 | **Zero-Exposure Opaque Agent Leases (`UB-MCP-v1`)** | Mint single-use opaque `lease_id` handles over MCP (`locksmith_checkout_lease`) with zero raw secret bytes in LLM context, redeemed via `FD=3` memory slice by `airlock_exec`/`aegisbox_exec` (`locksmith_get_secret` blocked by default with `exit_code: 40`):<br/>`locksmith mcp` (opt-in raw only via `--allow-raw-agent-secrets`) | [Guide](docs/use-cases/02-mcp-secret-injection.md) |
-| **Zero-Plaintext MCP Injection** | Serve credentials to Claude Code / Cursor over local MCP with auto-expiring leases:<br/>`locksmith agent` (in `claude_desktop_config.json`) | [Guide](docs/use-cases/02-mcp-secret-injection.md) |
+| **Zero-Plaintext MCP Injection** | Serve credentials to Claude Code / Cursor over local MCP with auto-expiring leases:<br/>`locksmith mcp` (in `claude_desktop_config.json`) | [Guide](docs/use-cases/02-mcp-secret-injection.md) |
 | **Ephemeral Subshell Injection** | Launch an interactive subshell with in-memory secrets and auto-scrub:<br/>`locksmith env --ttl 300s -- zsh` | [Guide](docs/use-cases/03-ephemeral-subshell-injection.md) |
 | **Sovereign Local SPIFFE CA** | Issue short-lived mTLS X.509 SVID certificates for local microservices:<br/>`locksmith ca issue --spiffe-id spiffe://local.dev/workload/api` | [Guide](docs/use-cases/04-spiffe-svid-issuance.md) |
 | **60-Second Plaintext `.env` Migration (UB-CLI-v2)** | Preview keys/paths with zero writes (`--dry-run --json`), import `.env` into Touch ID keychain in one amortized batch, verify exact read-back value equality, harden `.gitignore`, and optionally zero-overwrite shred `.env` (`--shred=false` default; rejects symlinks fail-closed):<br/>`locksmith migrate .env --dry-run` / `locksmith migrate .env` (`--why` / `--json` / `--shred` / `--keep-source`) | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
 | **Headless Lease TTL & Resident Daemon Lifecycle** | Non-interactively inspect active 300s biometric lease TTL, revoke leases, check daemon health, or clean up verified stale `0600` sockets (`0` Touch ID prompts):<br/>`locksmith step-up --status --json` / `locksmith step-up --revoke` / `locksmith daemon status\|health\|stop\|gc` | [Guide](docs/use-cases/05-migrate-plaintext-env.md) |
-| **Workstation SSH Enclave Custody, Cloud Plugins & Itemized Doctor** | Run peer-attested `0600` SSH agent + Secure Enclave P-256 keys, shred plaintext `~/.ssh` keys, replace `~/.aws/credentials`/`~/.docker/config.json`/kube tokens with native plugins, and run itemized workstation/enclave/entitlement/socket diagnostics with zero raw secret output:<br/>`locksmith agent start` / `locksmith agent migrate <name> <key> --shred` / `locksmith aws-creds <profile>` / `locksmith doctor --json` | [Guide](docs/use-cases/workstation-ssh-and-cloud-custody.md) |
+| **Workstation Credential Plugins (All 6 Helpers)** | Replace `~/.aws/credentials`, `~/.docker/config.json`, `~/.kube/config`, `~/.git-credentials`, commit signing, and plaintext `~/.ssh` keys with Touch ID & peer-attested `0600` socket helpers (`agent status\|health\|env\|gc`):<br/>`locksmith aws-creds <profile>` / `locksmith docker-cred` / `locksmith kube-token <cluster>` / `locksmith agent env` | [Guide](docs/use-cases/07-workstation-credential-plugins.md) |
+| **Workstation SSH Enclave Custody, Cloud Plugins & Itemized Doctor** | Run peer-attested `0600` SSH agent + Secure Enclave P-256 keys, shred plaintext `~/.ssh` keys, and run itemized workstation/enclave/entitlement/socket diagnostics with zero raw secret output:<br/>`locksmith agent start` / `locksmith agent migrate <name> <key> --shred` / `locksmith doctor --json` | [Guide](docs/use-cases/workstation-ssh-and-cloud-custody.md) |
 | **Zero-Disk Docker BuildKit Secret Injection (`locksmith docker-build`)** | Lease credentials from your amortized 300s biometric session into ephemeral BuildKit `--mount=type=secret` mounts with zero `.env` files, zero `--build-arg` smuggling, and immediate memory scrubbing:<br/>`locksmith docker-build --secret npm_token=ci/npm/token -- -t app:v1 .` | [Guide](docs/use-cases/buildkit-ephemeral-secrets.md) |
 | **CNSA 2.0 `ML-DSA-87` Sovereign CA & Composite Attestation** | Issue native Go `1.27` FIPS 204 `ML-DSA-87` + `ECDSA P-384` dual-root CAs and SPIFFE SVIDs, wrap Secure Enclave P-256 assertions in `ML-DSA-87`, and sign amortized per-session `ML-DSA-87` DSSE receipts:<br/>`locksmith ca init && locksmith ca issue --spiffe spiffe://bonjoski.local/agent/w1 --ttl 15m` | [Guide](docs/use-cases/cnsa2-mldsa87-ca-and-dpop.md) |
+
+---
+
+## Library Usage (Go Module) & Building from Source
+
+Locksmith ships one fully functional release profile. Official release binaries include full secret lifecycle functionality (read, write, delete, rotate).
+
+The `locksmith_admin` build tag is an internal compile-time mechanism used in source builds and tests. It is not a separate product edition.
+
+> [!WARNING]
+> While Locksmith can be used as a Go module, the **Homebrew CLI** is the recommended way to interact with the vault on macOS. 
+> Using it as a library requires your host application to have specific signing entitlements to access the macOS Keychain, which can lead to `Permission Denied` errors if not handled correctly.
+
+When importing as a Go module, your build profile determines which compile-time guarded methods are included.
+
+### macOS Prerequisites
+- macOS 13+ (Apple Silicon or T2 Intel) with Touch ID or Apple Watch support.
+- Go v1.27.5+ (when building from source).
+- Xcode Command Line Tools (`xcode-select --install`).
+- An Apple Developer ID or Apple Development certificate with Hardened Runtime (`flags=0x10000(runtime)`) is recommended for persistent login Keychain + `LocalAuthentication` trust (`brew install bonjoski/tap/locksmith` ships pre-signed); ad-hoc signing (`-`) is supported for local development. Standalone CLI binaries must not embed restricted `keychain-access-groups` entitlements without an embedded `.provisionprofile`.
+
+### Windows Prerequisites
+- Windows 10/11 with Windows Hello support.
+- Go 1.27.5.5+.
+
+### Build from Source
+```bash
+git clone https://github.com/bonjoski/locksmith.git
+cd locksmith
+make build
+make sign
+# Binaries are now located in bin/
+```
 
 ---
 

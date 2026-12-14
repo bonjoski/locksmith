@@ -29,7 +29,7 @@ var kubeTokenTTLSeconds int
 var kubeTokenCmd = &cobra.Command{
 	Use:     "kube-token <cluster>",
 	GroupID: GroupPlugins,
-	Short:   "[Agent-Safe] Emit Kubernetes ExecCredential JSON from Locksmith",
+	Short:   "[Plugin: Raw-Stdout] Emit Kubernetes ExecCredential JSON from Locksmith",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cluster := strings.TrimSpace(args[0])

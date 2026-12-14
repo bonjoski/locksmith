@@ -23,7 +23,7 @@ var (
 var signAssertionCmd = &cobra.Command{
 	Use:     "sign-assertion",
 	GroupID: GroupIdentity,
-	Short:   "[Agent-Safe] Synthesize a hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertion",
+	Short:   "[Agent-Safe: Opaque] Synthesize a hardware-rooted WebAuthn/FIDO2 or RFC 7523 client assertion",
 	Long: `Synthesize a short-lived, hardware-enclave-backed client assertion token
 (RFC 7523 JWT or WebAuthn assertion) for authentication against cloud IdPs (AWS IAM, GitHub)
 without storing static API keys or unencrypted software private keys on disk.`,

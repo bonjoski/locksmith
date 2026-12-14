@@ -31,7 +31,7 @@ type MCPServerOptions struct {
 var mcpCmd = &cobra.Command{
 	Use:     "mcp",
 	GroupID: GroupDiagnostics,
-	Short:   "[Agent-Safe] Start Locksmith as a zero-exposure UB-MCP-v1 server",
+	Short:   "[Agent-Safe: Opaque] Start Locksmith as a zero-exposure UB-MCP-v1 server",
 	Long: `Start Locksmith as a Model Context Protocol (MCP) server over stdio.
 Autonomous agents receive opaque ephemeral lease handles (locksmith_checkout_lease)
 rather than raw plaintext secrets. Raw secret retrieval (locksmith_get_secret) is

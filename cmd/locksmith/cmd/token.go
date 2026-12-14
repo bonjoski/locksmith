@@ -7,7 +7,8 @@ import (
 var tokenCmd = &cobra.Command{
 	Use:     "token",
 	GroupID: GroupIdentity,
-	Short:   "[Human-Interactive] Token management commands",
+	Hidden:  true,
+	Short:   "[Human-Interactive] Token management commands (deprecated alias for get)",
 }
 
 var tokenGetCmd = &cobra.Command{

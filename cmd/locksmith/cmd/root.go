@@ -20,7 +20,7 @@ const (
 	GroupDiagnostics = "diagnostics"
 )
 
-const biometricNonInteractiveWhy = "Run 'locksmith step-up' to pre-warm a 300s biometric lease, or use MCP 'locksmith_checkout_lease' for opaque agent leases."
+const biometricNonInteractiveWhy = "Run 'locksmith step-up --status' or 'locksmith daemon start' (300s amortized lease) over a local TTY; headless/SSH/CI agents should use opaque 'locksmith slice' or MCP 'locksmith_checkout_lease'."
 
 var (
 	ls                  *locksmith.Locksmith
@@ -31,37 +31,42 @@ var (
 	globalQuiet         bool
 )
 
+var (
+	skipVaultRootCmds = map[string]bool{
+		"doctor": true, "version": true, "help": true, "completion": true, "policy": true,
+	}
+	skipVaultSubCmds = map[string]bool{
+		"policy:manifest": true, "policy:validate": true,
+		"daemon:status": true, "daemon:health": true, "daemon:stop": true, "daemon:gc": true,
+		"agent:status": true, "agent:health": true, "agent:stop": true, "agent:gc": true, "agent:env": true,
+	}
+)
+
 func shouldSkipVaultInit(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false
 	}
-	switch cmd.Name() {
-	case "doctor", "version", "help", "completion", "policy":
+	if skipVaultRootCmds[cmd.Name()] {
 		return true
-	case "manifest", "validate":
-		if cmd.Parent() != nil && cmd.Parent().Name() == "policy" {
-			return true
-		}
-	case "status", "health", "stop", "gc":
-		if cmd.Parent() != nil && cmd.Parent().Name() == "daemon" {
-			return true
-		}
-	case "step-up":
-		if stepUpStatus || stepUpRevoke || stepUpVerify != "" {
-			return true
-		}
-	case "migrate":
-		if migrateDryRun {
-			return true
-		}
 	}
-	return false
+	if cmd.Parent() != nil && skipVaultSubCmds[cmd.Parent().Name()+":"+cmd.Name()] {
+		return true
+	}
+	switch cmd.Name() {
+	case "step-up":
+		return stepUpStatus || stepUpRevoke || stepUpVerify != ""
+	case "migrate":
+		return migrateDryRun
+	default:
+		return false
+	}
 }
 
 var rootCmd = &cobra.Command{
 	Use:           "locksmith",
 	Short:         "A hardware-bound biometric credential manager",
-	Long:          "Locksmith is a hardware-bound biometric credential manager, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server.\n\nExecution model cues:\n  • FD-3 memory slice (zero env vars): locksmith slice / locksmith run --slice\n  • Environment variables:             locksmith run / locksmith env / locksmith exec\n  • [Agent-Safe]: safe for autonomous subagents (zero Touch ID storms / opaque handles)\n  • [Human-Interactive]: requires developer presence or an active biometric lease",
+	Long:          "Locksmith is a hardware-bound biometric credential manager, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server.\n\nSafety tiers & execution cues:\n  • [Agent-Safe: Opaque]   Zero raw secret stdout (`list`, `exists`, `slice`, `doctor`, `daemon`, `mcp`, `agent`)\n  • [Plugin: Raw-Stdout]   Native tool helpers emitting credentials to stdout (`aws-creds`, `kube-token`, `docker-cred`, `credential`)\n  • [Human-Interactive]    Requires developer presence / local TTY or active `locksmith step-up` biometric lease",
+	Example:       "  locksmith doctor --json\n  locksmith exists OPENAI_API_KEY --json\n  locksmith slice OPENAI_API_KEY -- <your-cmd>\n  locksmith migrate .env --dry-run",
 	Version:       locksmith.Version,
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -102,7 +107,7 @@ var rootCmd = &cobra.Command{
 						Summary:        "Interactive biometric prompt blocked in --non-interactive mode.",
 						RemediationCmd: "locksmith step-up",
 						WhyOneLiner:    biometricNonInteractiveWhy,
-						DeepWhy:        "Headless subagents must never block on interactive Touch ID prompts across parallel worktrees. Pre-warm a 300s biometric lease via `locksmith step-up` or check out an opaque handle via MCP `locksmith_checkout_lease`.",
+						DeepWhy:        "Headless SSH, CI, and parallel subagent sessions must never block on interactive Touch ID prompts across parallel worktrees. Check lease TTL with `locksmith step-up --status`, start the 300s amortized lease daemon via `locksmith daemon start` on a local TTY, or use opaque `locksmith slice` / MCP `locksmith_checkout_lease`.",
 						References:     []string{"UB-CLI-v2#multi-agent-concurrency"},
 						ExitCode:       82,
 					}
@@ -253,7 +258,7 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 var versionCmd = &cobra.Command{
 	Use:     "version",
 	GroupID: GroupDiagnostics,
-	Short:   "[Agent-Safe] Print locksmith version and build provenance",
+	Short:   "[Agent-Safe: Opaque] Print locksmith version and build provenance",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		info := locksmith.GetVersionInfo(rootCmd.Version)
 		if jsonOutput {
