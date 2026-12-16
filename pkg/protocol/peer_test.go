@@ -3,6 +3,7 @@ package protocol
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,41 @@ func TestHashFileValidationErrors(t *testing.T) {
 		}
 		if _, err := fn(t.TempDir()); err == nil {
 			t.Fatal("expected error for directory path")
+		}
+	}
+}
+
+func TestAdversarial_HashFileRejectsSymlinksAndAncestorSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix symlink test")
+	}
+
+	tmpDir := t.TempDir()
+	realDir := filepath.Join(tmpDir, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir real: %v", err)
+	}
+	target := filepath.Join(realDir, "bin")
+	if err := os.WriteFile(target, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	symFile := filepath.Join(realDir, "sym-bin")
+	if err := os.Symlink(target, symFile); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+
+	symDir := filepath.Join(tmpDir, "symdir")
+	if err := os.Symlink(realDir, symDir); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	for _, fn := range []func(string) (string, error){HashFile, HashFileSHA256} {
+		if _, err := fn(symFile); err == nil {
+			t.Fatalf("FAIL-OPEN: expected symlinked binary %q to be rejected", symFile)
+		}
+		if _, err := fn(filepath.Join(symDir, "bin")); err == nil {
+			t.Fatalf("FAIL-OPEN: expected symlinked parent directory %q to be rejected", symDir)
 		}
 	}
 }

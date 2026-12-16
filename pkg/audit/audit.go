@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bonjoski/locksmith/v2/internal/fsconfine"
 )
 
 // Outcome represents the authorization or lifecycle outcome of a secret access.
@@ -62,29 +64,12 @@ func DefaultAuditPath() string {
 
 // HashFile computes the sha512 checksum formatted as sha512:<128-hex>.
 func HashFile(path string) (string, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", fmt.Errorf("empty file path")
-	}
-	clean := filepath.Clean(trimmed)
-	if info, err := os.Stat(clean); err != nil {
-		return "", err
-	} else if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("audit: path %q is not a regular file", clean)
-	}
-	f, err := os.Open(clean)
+	root, f, clean, err := fsconfine.OpenConfinedRegularRead(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("audit: %w", err)
 	}
+	defer root.Close()
 	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("audit: path %q is not a regular file", clean)
-	}
 
 	h := sha512.New()
 	n, err := io.Copy(h, io.LimitReader(f, maxAuditHashBytes+1))
@@ -101,6 +86,9 @@ func getSelfBinaryInfo() (path string, hash string) {
 	selfHashOnce.Do(func() {
 		exe, err := os.Executable()
 		if err == nil {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+				exe = resolved
+			}
 			selfExePath = exe
 			if h, err := HashFile(exe); err == nil {
 				selfHash = h
@@ -173,27 +161,17 @@ func (e Event) Normalize() Event {
 }
 
 func parseAuditPath(path string) (clean, dir, base string, err error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", "", "", fmt.Errorf("audit: empty audit log path")
-	}
-	clean = filepath.Clean(trimmed)
-	dir = filepath.Dir(clean)
-	base = filepath.Base(clean)
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
-		return "", "", "", fmt.Errorf("audit: invalid audit log filename %q", path)
+	clean, dir, base, err = fsconfine.ValidateFilePath(path)
+	if err != nil {
+		return "", "", "", fmt.Errorf("audit: %w", err)
 	}
 	return clean, dir, base, nil
 }
 
 func openConfinedAuditFile(clean, dir, base string) (*os.Root, *os.File, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, nil, fmt.Errorf("audit: failed to create directory %q: %w", dir, err)
-	}
-
-	root, err := os.OpenRoot(dir)
+	root, err := fsconfine.OpenConfinedParentDir(dir, 0700, true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("audit: failed to open directory root %q: %w", dir, err)
+		return nil, nil, fmt.Errorf("audit: failed to confine directory root %q: %w", dir, err)
 	}
 
 	if info, err := root.Lstat(base); err == nil {

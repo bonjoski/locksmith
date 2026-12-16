@@ -8,37 +8,19 @@ import (
 	"hash"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
-	"strings"
+
+	"github.com/bonjoski/locksmith/v2/internal/fsconfine"
 )
 
 const maxBinaryHashBytes = 512 << 20
 
 func hashBinaryFile(path string, h hash.Hash, prefix string) (string, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", fmt.Errorf("peer: empty binary path")
-	}
-	clean := filepath.Clean(trimmed)
-	if info, err := os.Stat(clean); err != nil {
-		return "", fmt.Errorf("peer: failed to stat binary %q: %w", clean, err)
-	} else if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("peer: binary path %q is not a regular file", clean)
-	}
-	f, err := os.Open(clean)
+	root, f, clean, err := fsconfine.OpenConfinedRegularRead(path)
 	if err != nil {
-		return "", fmt.Errorf("peer: failed to open binary %q: %w", clean, err)
+		return "", fmt.Errorf("peer: failed to open binary %q: %w", path, err)
 	}
+	defer root.Close()
 	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("peer: failed to stat binary %q: %w", clean, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("peer: binary path %q is not a regular file", clean)
-	}
 
 	n, err := io.Copy(h, io.LimitReader(f, maxBinaryHashBytes+1))
 	if err != nil {

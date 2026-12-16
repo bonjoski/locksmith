@@ -220,3 +220,40 @@ func TestHashFileRejectsNonRegular(t *testing.T) {
 		t.Fatal("expected HashFile to reject blank path")
 	}
 }
+
+func TestAdversarial_AuditConfinesParentDirAndHashFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	realDir := filepath.Join(tmpDir, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir real: %v", err)
+	}
+	victim := filepath.Join(realDir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("untouched\n"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+
+	symDir := filepath.Join(tmpDir, "symdir")
+	if err := os.Symlink(realDir, symDir); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+
+	// WriteEvent must refuse traversing a symlinked ancestor directory.
+	if err := WriteEvent(filepath.Join(symDir, "nested", "audit.jsonl"), Event{SecretName: "s", Outcome: OutcomeGranted}); err == nil {
+		t.Fatal("FAIL-OPEN: WriteEvent traversed symlinked ancestor directory")
+	}
+	if _, err := os.Lstat(filepath.Join(realDir, "nested")); !os.IsNotExist(err) {
+		t.Fatal("FAIL-OPEN: WriteEvent created subdirectory inside symlink target")
+	}
+
+	// HashFile must refuse symlinked file and symlinked ancestor directory.
+	symFile := filepath.Join(realDir, "link.txt")
+	if err := os.Symlink(victim, symFile); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if _, err := HashFile(symFile); err == nil {
+		t.Fatal("FAIL-OPEN: audit.HashFile followed symlinked file")
+	}
+	if _, err := HashFile(filepath.Join(symDir, "victim.txt")); err == nil {
+		t.Fatal("FAIL-OPEN: audit.HashFile traversed symlinked ancestor directory")
+	}
+}
