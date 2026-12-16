@@ -5,40 +5,60 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
-// HashFile returns the SHA-512 hash of an executable binary at path formatted as sha512:<128-hex>.
-func HashFile(path string) (string, error) {
-	f, err := os.Open(path)
+const maxBinaryHashBytes = 512 << 20
+
+func hashBinaryFile(path string, h hash.Hash, prefix string) (string, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", fmt.Errorf("peer: empty binary path")
+	}
+	clean := filepath.Clean(trimmed)
+	if info, err := os.Stat(clean); err != nil {
+		return "", fmt.Errorf("peer: failed to stat binary %q: %w", clean, err)
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("peer: binary path %q is not a regular file", clean)
+	}
+	f, err := os.Open(clean)
 	if err != nil {
-		return "", fmt.Errorf("peer: failed to open binary %q: %w", path, err)
+		return "", fmt.Errorf("peer: failed to open binary %q: %w", clean, err)
 	}
 	defer f.Close()
 
-	h := sha512.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("peer: failed to read binary %q: %w", path, err)
+	fi, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("peer: failed to stat binary %q: %w", clean, err)
 	}
-	return "sha512:" + hex.EncodeToString(h.Sum(nil)), nil
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("peer: binary path %q is not a regular file", clean)
+	}
+
+	n, err := io.Copy(h, io.LimitReader(f, maxBinaryHashBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("peer: failed to read binary %q: %w", clean, err)
+	}
+	if n > maxBinaryHashBytes {
+		return "", fmt.Errorf("peer: binary %q exceeds max hash size (%d bytes)", clean, maxBinaryHashBytes)
+	}
+	return prefix + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashFile returns the SHA-512 hash of an executable binary at path formatted as sha512:<128-hex>.
+func HashFile(path string) (string, error) {
+	return hashBinaryFile(path, sha512.New(), "sha512:")
 }
 
 // HashFileSHA256 returns the legacy SHA-256 hash of an executable binary formatted as sha256:<64-hex>.
 // Used strictly for fail-closed backward compatibility with pre-v3.6.0 sha256: binary access rules.
 func HashFileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("peer: failed to open binary %q: %w", path, err)
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("peer: failed to read binary %q: %w", path, err)
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return hashBinaryFile(path, sha256.New(), "sha256:")
 }
 
 // PeerCredentials holds validated OS identity information from a local socket.

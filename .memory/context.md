@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- chore(release): v3.6.4 — add exists, agent lifecycle subcommands, 3-tier badges, and plugin docs
 - fix(doctor): verify Developer ID + Hardened Runtime via Security.framework and clean tap refs (v3.6.3) (#148)
 - fix(migrate,doctor): default migrate --shred=false with value verification & doctor --strict (v3.6.2)
 - Merge pull request #143 from bonjoski/fix/ci-golangci-lint-errcheck
 - fix(ci): bump Go toolchain to 1.27.5 to resolve stdlib govulncheck CVEs
-- fix(lint): satisfy golangci-lint errcheck check-blank in docker_cred & buildkit (v3.6.1)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

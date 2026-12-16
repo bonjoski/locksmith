@@ -169,3 +169,54 @@ func TestConcurrentAuditWriting(t *testing.T) {
 		t.Fatalf("expected %d lines, got %d", expected, count)
 	}
 }
+
+func TestWriteEventRejectsSymlink(t *testing.T) {
+	tmpDir := t.TempDir()
+	target := filepath.Join(tmpDir, "target.jsonl")
+	if err := os.WriteFile(target, []byte("original\n"), 0o600); err != nil {
+		t.Fatalf("failed to write target file: %v", err)
+	}
+	linkPath := filepath.Join(tmpDir, "audit_link.jsonl")
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+
+	err := WriteEvent(linkPath, Event{SecretName: "test/secret", Outcome: OutcomeGranted})
+	if err == nil {
+		t.Fatalf("expected WriteEvent to reject symlink %q, got nil", linkPath)
+	}
+
+	data, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatalf("failed to read target file: %v", readErr)
+	}
+	if string(data) != "original\n" {
+		t.Fatalf("target file was modified through symlink: %q", string(data))
+	}
+}
+
+func TestWriteEventRejectsEmptyPath(t *testing.T) {
+	for _, p := range []string{"", "   "} {
+		if err := WriteEvent(p, Event{SecretName: "test/secret"}); err == nil {
+			t.Fatalf("expected WriteEvent(%q) to return an error", p)
+		}
+	}
+}
+
+func TestDefaultAuditPathFailClosedWithoutHome(t *testing.T) {
+	t.Setenv("LOCKSMITH_AUDIT_PATH", "")
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	if got := DefaultAuditPath(); got != "" {
+		t.Fatalf("expected empty DefaultAuditPath when HOME and LOCKSMITH_AUDIT_PATH are unset, got %q", got)
+	}
+}
+
+func TestHashFileRejectsNonRegular(t *testing.T) {
+	if _, err := HashFile(t.TempDir()); err == nil {
+		t.Fatal("expected HashFile to reject directory")
+	}
+	if _, err := HashFile("   "); err == nil {
+		t.Fatal("expected HashFile to reject blank path")
+	}
+}

@@ -43,32 +43,56 @@ var (
 	selfExePath  string
 )
 
+const maxAuditHashBytes = 512 << 20
+
 // DefaultAuditPath returns the path to the persistent audit log file.
+// Returns an empty string if neither LOCKSMITH_AUDIT_PATH nor a user home
+// directory is available so callers fail closed rather than falling back to
+// a shared temporary directory.
 func DefaultAuditPath() string {
-	if p := os.Getenv("LOCKSMITH_AUDIT_PATH"); p != "" {
-		return p
+	if p := strings.TrimSpace(os.Getenv("LOCKSMITH_AUDIT_PATH")); p != "" {
+		return filepath.Clean(p)
 	}
 	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
+	if err == nil && strings.TrimSpace(home) != "" {
 		return filepath.Join(home, ".locksmith", "audit.jsonl")
 	}
-	return filepath.Join(os.TempDir(), "locksmith_audit.jsonl")
+	return ""
 }
 
 // HashFile computes the sha512 checksum formatted as sha512:<128-hex>.
 func HashFile(path string) (string, error) {
-	if path == "" {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return "", fmt.Errorf("empty file path")
 	}
-	f, err := os.Open(filepath.Clean(path))
+	clean := filepath.Clean(trimmed)
+	if info, err := os.Stat(clean); err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("audit: path %q is not a regular file", clean)
+	}
+	f, err := os.Open(clean)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 
-	h := sha512.New()
-	if _, err := io.Copy(h, f); err != nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("audit: path %q is not a regular file", clean)
+	}
+
+	h := sha512.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxAuditHashBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if n > maxAuditHashBytes {
+		return "", fmt.Errorf("audit: file %q exceeds max hash size (%d bytes)", clean, maxAuditHashBytes)
 	}
 	return "sha512:" + hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -148,22 +172,80 @@ func (e Event) Normalize() Event {
 	return e
 }
 
+func parseAuditPath(path string) (clean, dir, base string, err error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", "", "", fmt.Errorf("audit: empty audit log path")
+	}
+	clean = filepath.Clean(trimmed)
+	dir = filepath.Dir(clean)
+	base = filepath.Base(clean)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", "", "", fmt.Errorf("audit: invalid audit log filename %q", path)
+	}
+	return clean, dir, base, nil
+}
+
+func openConfinedAuditFile(clean, dir, base string) (*os.Root, *os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, nil, fmt.Errorf("audit: failed to create directory %q: %w", dir, err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("audit: failed to open directory root %q: %w", dir, err)
+	}
+
+	if info, err := root.Lstat(base); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			_ = root.Close()
+			return nil, nil, fmt.Errorf("audit: refusing to write through symlink %q", clean)
+		}
+		if !info.Mode().IsRegular() {
+			_ = root.Close()
+			return nil, nil, fmt.Errorf("audit: path %q is not a regular file", clean)
+		}
+	} else if !os.IsNotExist(err) {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("audit: failed to stat log file %q: %w", clean, err)
+	}
+
+	f, err := root.OpenFile(base, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("audit: failed to open log file %q: %w", clean, err)
+	}
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		_ = root.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("audit: failed to stat opened log file %q: %w", clean, err)
+		}
+		return nil, nil, fmt.Errorf("audit: opened path %q is not a regular file", clean)
+	}
+
+	return root, f, nil
+}
+
 // WriteEvent writes an event directly to a designated log path with cross-process locking.
 func WriteEvent(path string, ev Event) error {
+	clean, dir, base, err := parseAuditPath(path)
+	if err != nil {
+		return err
+	}
+
 	ev = ev.Normalize()
 
 	procMu.Lock()
 	defer procMu.Unlock()
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("audit: failed to create directory %q: %w", dir, err)
-	}
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	root, f, err := openConfinedAuditFile(clean, dir, base)
 	if err != nil {
-		return fmt.Errorf("audit: failed to open log file %q: %w", path, err)
+		return err
 	}
+	defer root.Close()
 	defer f.Close()
 
 	if err := lockFile(f); err != nil {
@@ -173,10 +255,6 @@ func WriteEvent(path string, ev Event) error {
 		_ = unlockFile(f)
 	}()
 
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		return fmt.Errorf("audit: failed to seek to end of %q: %w", path, err)
-	}
-
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return fmt.Errorf("audit: failed to marshal event: %w", err)
@@ -185,6 +263,9 @@ func WriteEvent(path string, ev Event) error {
 	line = append(line, '\n')
 	if _, err := f.Write(line); err != nil {
 		return fmt.Errorf("audit: failed to append event: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("audit: failed to sync %q: %w", clean, err)
 	}
 
 	return nil
