@@ -11,24 +11,28 @@ permissions:
   contents: read
 
 jobs:
-  sbom:
+  paved-road-release:
     permissions:
       contents: write
       id-token: write
       attestations: write
-    uses: bonjoski/.github/.github/workflows/bom-release.yml@221990f7fede186eea2d1a017372e8cd476cf1eb
+    uses: bonjoski/.github/.github/workflows/paved-road-release.yml@0c0ebc6f81e426a49840123ed2b18409f85ca020
     with:
-      repo_slug: locksmith
-      kit_ref: "221990f7fede186eea2d1a017372e8cd476cf1eb"
+      kit_ref: "0c0ebc6f81e426a49840123ed2b18409f85ca020"
+      build_command: "CGO_ENABLED=0 go build -tags locksmith_admin -trimpath -ldflags=\"-s -w -X main.version=$(grep 'Version =' pkg/locksmith/version.go | cut -d '\"' -f 2)\" -o dist/locksmith-provenance-linux-amd64 ./cmd/locksmith"
+      artifact_path: "dist/locksmith-provenance-linux-amd64"
+      provenance_path: "dist/locksmith-provenance-linux-amd64.intoto.jsonl"
+      sbom_path: "dist/locksmith.sbom.cdx.json"
+      go_version: "1.27.5"
       verify_git_signature: true
       enable_cosign: true
       enable_github_attestation: true
       # Immutable GitHub Releases forbid post-publish asset uploads; build-and-release
-      # downloads the verified locksmith-sbom artifact into bin/ before publishing atomically.
+      # downloads the verified paved-road-release-receipts artifact into bin/ before publishing atomically.
       publish_github_release: false
 
   build-and-release:
-    needs: [sbom]
+    needs: [paved-road-release]
     name: Build, Attest, and Release
     runs-on: macos-latest
 
@@ -213,14 +217,15 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Download verified CycloneDX SBOM & Cosign bundles into bin/
+      - name: Download verified paved-road release receipts into bin/
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: locksmith-sbom
+          name: paved-road-release-receipts
           path: bin
 
       - name: Create Release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             bin/*
