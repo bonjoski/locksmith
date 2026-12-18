@@ -84,6 +84,105 @@ func TestAgentAddCommand(t *testing.T) {
 	}
 }
 
+func writeTempCompositeKey(t *testing.T, dir, comment string) string {
+	t.Helper()
+	compPriv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatalf("GenerateCompositeKey failed: %v", err)
+	}
+	compBlock, err := ssh.MarshalPrivateKey(compPriv, comment)
+	if err != nil {
+		t.Fatalf("MarshalPrivateKey failed: %v", err)
+	}
+	privPath := filepath.Join(dir, "id_mldsa44_ed25519")
+	if err := os.WriteFile(privPath, pem.EncodeToMemory(compBlock), 0600); err != nil {
+		t.Fatalf("write composite key: %v", err)
+	}
+	return privPath
+}
+
+func TestAgentKeygenCompositeAndAddCommands(t *testing.T) {
+	_, _ = setupTest()
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+
+	mb := &mockAgentCLIBackend{secrets: make(map[string][]byte)}
+	ls.Backend = mb
+
+	// 1. Conflicting --type=mldsa44-ed25519 --enclave=true fails closed.
+	rootCmd.SetArgs([]string{"agent", "keygen", "conflict-key", "--type", "mldsa44-ed25519", "--enclave=true"})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected conflicting --type and --enclave flags to fail")
+	}
+
+	// 2. Unsupported --type and explicit blank --type fail closed.
+	rootCmd.SetArgs([]string{"agent", "keygen", "bad-key", "--type", "rsa1024"})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected unsupported --type to fail")
+	}
+	rootCmd.SetArgs([]string{"agent", "keygen", "blank-key", "--type", "   "})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected explicit blank --type to fail")
+	}
+
+	// 3. Opt-in composite keygen stores ssh-mldsa44-ed25519 in vault and ssh_keys.json.
+	rootCmd.SetArgs([]string{"agent", "keygen", "pqc-key", "--type", "mldsa44-ed25519"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("agent keygen --type mldsa44-ed25519 failed: %v", err)
+	}
+	if _, exists := mb.secrets["ssh/pqc-key"]; !exists {
+		t.Fatal("expected composite private key in vault at ssh/pqc-key")
+	}
+	records, err := agent.LoadSSHKeyRecords()
+	if err != nil || len(records) != 1 || records[0].Enclave {
+		t.Fatalf("unexpected SSH key records: %+v err=%v", records, err)
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(records[0].PublicKey))
+	if err != nil || pub.Type() != ssh.KeyAlgoMLDSA44Ed25519 {
+		t.Fatalf("expected %s public key, got pub=%v err=%v", ssh.KeyAlgoMLDSA44Ed25519, pub, err)
+	}
+
+	// 4. 'locksmith agent add' accepts an external OpenSSH composite key.
+	privPath := writeTempCompositeKey(t, tmpDir, "ext-pqc")
+	rootCmd.SetArgs([]string{"agent", "add", "ext-pqc", privPath})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("agent add composite key failed: %v", err)
+	}
+	if _, exists := mb.secrets["ssh/ext-pqc"]; !exists {
+		t.Fatal("expected external composite key saved at ssh/ext-pqc")
+	}
+}
+
+func TestAgentAddRejectsTraversalAndClearsEnclaveMetadata(t *testing.T) {
+	_, _ = setupTest()
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+
+	mb := &mockAgentCLIBackend{secrets: make(map[string][]byte)}
+	ls.Backend = mb
+
+	privPath := writeTempCompositeKey(t, tmpDir, "ext-pqc")
+
+	rootCmd.SetArgs([]string{"agent", "add", "../escape", privPath})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected traversal key name in agent add to fail")
+	}
+	staleRecords := []agent.SSHKeyRecord{{Name: "ext-pqc", PublicKey: "stale", Enclave: true, KeyTag: "sh.locksmith.v2.ssh.enclave.ext-pqc"}}
+	if err := agent.SaveSSHKeyRecords(staleRecords); err != nil {
+		t.Fatalf("seed stale enclave record: %v", err)
+	}
+	rootCmd.SetArgs([]string{"agent", "add", "ext-pqc", privPath})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("agent add overwrite failed: %v", err)
+	}
+	updated, err := agent.LoadSSHKeyRecords()
+	if err != nil || len(updated) != 1 || updated[0].Enclave || updated[0].KeyTag != "" {
+		t.Fatalf("expected Enclave/KeyTag cleared on overwrite, got %+v err=%v", updated, err)
+	}
+}
+
 type mockAgentCLIBackend struct {
 	secrets map[string][]byte
 }

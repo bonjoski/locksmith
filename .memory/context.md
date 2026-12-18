@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- fix(protocol,audit): confine peer hashing and audit file ops via os.OpenRoot (v3.6.6)
 - chore(release): v3.6.5 — harden audit log confinement and peer binary hashing
 - chore(release): v3.6.4 — add exists, agent lifecycle subcommands, 3-tier badges, and plugin docs
 - fix(doctor): verify Developer ID + Hardened Runtime via Security.framework and clean tap refs (v3.6.3) (#148)
 - fix(migrate,doctor): default migrate --shred=false with value verification & doctor --strict (v3.6.2)
-- Merge pull request #143 from bonjoski/fix/ci-golangci-lint-errcheck
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

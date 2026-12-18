@@ -1,4 +1,4 @@
-# Locksmith (v3.6.4)
+# Locksmith (v3.6.7)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
@@ -10,7 +10,7 @@
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
 - 3-Tier Safety Badges & `UB-CLI-v2`: Commands distinguish `[Agent-Safe: Opaque]`, `[Plugin: Raw-Stdout]`, and `[Human-Interactive]`; persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` flags emit structured errors.
 
-## CLI Reference (Grouped — v3.6.4)
+## CLI Reference (Grouped — v3.6.7)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
@@ -28,7 +28,7 @@
 - `locksmith docker-build --secret <id>=<vault-key> [--buildx] [--allow-remote-daemon] -- [docker args...]`: [Human-Interactive] Run Docker BuildKit with ephemeral `--mount=type=secret` injection (zero disk residue, default-deny caller `--secret`/`--ssh`/`--builder`/`-H`/`--config`, pins local daemon/builder by default, zero `--build-arg` smuggling).
 
 ### 3. Workstation Plugins
-- `locksmith agent <start|add|migrate|keygen|status|health|env|stop|gc> [--socket <path>] [--json]`: [Agent-Safe: Opaque] Peer-attested `0600` SSH agent, Secure Enclave P-256 keygen, verified key migration, and read-only socket lifecycle/env helpers.
+- `locksmith agent <start|add|migrate|keygen|status|health|env|stop|gc> [--socket <path>] [--json]` (`keygen` also supports `[--enclave]` / `[--type <enclave|ed25519|mldsa44-ed25519>]`): [Agent-Safe: Opaque] Peer-attested `0600` SSH agent (`golang.org/x/crypto >= v0.62.0`, `mlkem768x25519-sha256` primary KEX), Secure Enclave P-256 or opt-in OpenSSH 10.6+ composite `ssh-mldsa44-ed25519` keygen, verified key migration, and read-only socket lifecycle/env helpers.
 - `locksmith aws-creds <profile>`: [Plugin: Raw-Stdout] Emit AWS CLI `credential_process` JSON backed by Locksmith.
 - `locksmith credential <get|store|erase>`: [Plugin: Raw-Stdout] Git credential helper (`git-credential-locksmith`).
 - `locksmith docker-cred <get|store|erase|list>`: [Plugin: Raw-Stdout] Docker credential helper (`docker-credential-locksmith`) eliminating plaintext `~/.docker/config.json` auths.

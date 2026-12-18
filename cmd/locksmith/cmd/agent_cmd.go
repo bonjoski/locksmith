@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bufio"
-	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ var (
 	agentMigrateKeepSrc  bool
 	agentPassphraseStdin bool
 	agentKeygenEnclave   bool
+	agentKeygenType      string
 )
 
 var agentCmd = &cobra.Command{
@@ -78,66 +78,11 @@ var agentAddCmd = &cobra.Command{
 	Short: "Add a private key to the Locksmith vault and register it with the agent",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		keyName := args[0]
-		privPath := args[1]
-
-		privBytes, err := os.ReadFile(filepath.Clean(privPath))
+		rec, err := agent.MigrateKey(ls, args[1], args[0], nil, false)
 		if err != nil {
-			return fmt.Errorf("failed to read private key file: %w", err)
+			return fmt.Errorf("failed to add key (for passphrased keys use 'locksmith agent migrate'): %w", err)
 		}
-		defer slice.ExplicitBzero(privBytes)
-
-		// Parse and validate the private key
-		privKey, err := ssh.ParseRawPrivateKey(privBytes)
-		if err != nil {
-			return fmt.Errorf("failed to parse private key (for passphrased keys use 'locksmith agent migrate'): %w", err)
-		}
-
-		signer, ok := privKey.(crypto.Signer)
-		if !ok {
-			return fmt.Errorf("private key does not support public key derivation")
-		}
-
-		// Derive public key
-		pubKey, err := ssh.NewPublicKey(signer.Public())
-		if err != nil {
-			return fmt.Errorf("failed to derive public key: %w", err)
-		}
-		pubKeyStr := string(ssh.MarshalAuthorizedKey(pubKey))
-
-		// Store private key in locksmith vault (with 10-year expiry)
-		secretName := "ssh/" + keyName
-		forever := time.Now().Add(365 * 24 * time.Hour * 10)
-		if err := ls.SetWithBiometrics(secretName, privBytes, forever, globalBiometricReqs); err != nil {
-			return fmt.Errorf("failed to store private key: %w", err)
-		}
-
-		// Update agent public keys file
-		records, err := agent.LoadSSHKeyRecords()
-		if err != nil {
-			return fmt.Errorf("failed to load public key records: %w", err)
-		}
-
-		exists := false
-		for i, record := range records {
-			if record.Name == keyName {
-				records[i].PublicKey = pubKeyStr
-				exists = true
-				break
-			}
-		}
-		if !exists {
-			records = append(records, agent.SSHKeyRecord{
-				Name:      keyName,
-				PublicKey: pubKeyStr,
-			})
-		}
-
-		if err := agent.SaveSSHKeyRecords(records); err != nil {
-			return fmt.Errorf("failed to save public key records: %w", err)
-		}
-
-		fmt.Fprintf(cmd.OutOrStdout(), "Successfully added key '%s' to Locksmith agent.\n", keyName)
+		fmt.Fprintf(cmd.OutOrStdout(), "Successfully added key '%s' to Locksmith agent.\n", rec.Name)
 		return nil
 	},
 }
@@ -200,27 +145,83 @@ Shredding contract (harmonized with 'locksmith migrate'):
 	},
 }
 
+func resolveAgentKeygenMode(enclaveChanged, enclaveFlag, typeChanged bool, keyType string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(keyType))
+	if normalized == "" {
+		if typeChanged {
+			return "", errors.New("SSH key type must not be empty (expected enclave, ed25519, or mldsa44-ed25519)")
+		}
+		if enclaveFlag {
+			return agent.KeyTypeEnclave, nil
+		}
+		return agent.KeyTypeEd25519, nil
+	}
+	switch normalized {
+	case agent.KeyTypeEnclave:
+		if enclaveChanged && !enclaveFlag {
+			return "", errors.New("conflicting flags: --type=enclave and --enclave=false")
+		}
+		return agent.KeyTypeEnclave, nil
+	case agent.KeyTypeEd25519, ssh.KeyAlgoED25519:
+		if enclaveChanged && enclaveFlag {
+			return "", errors.New("conflicting flags: --type=ed25519 and --enclave=true")
+		}
+		return agent.KeyTypeEd25519, nil
+	case agent.KeyTypeMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519:
+		if enclaveChanged && enclaveFlag {
+			return "", errors.New("conflicting flags: --type=mldsa44-ed25519 and --enclave=true")
+		}
+		return agent.KeyTypeMLDSA44Ed25519, nil
+	default:
+		return "", fmt.Errorf("unsupported SSH key type %q (expected enclave, ed25519, or mldsa44-ed25519)", keyType)
+	}
+}
+
 var agentKeygenCmd = &cobra.Command{
 	Use:          "keygen <keyname>",
-	Short:        "Generate a hardware Secure Enclave P-256 (default) or biometric vault Ed25519 SSH key",
+	Short:        "Generate a Secure Enclave P-256 (default), vault Ed25519, or opt-in ssh-mldsa44-ed25519 SSH key",
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		defer func() {
+			agentKeygenEnclave = true
+			agentKeygenType = ""
+			if f := cmd.Flags().Lookup("enclave"); f != nil {
+				f.Changed = false
+			}
+			if f := cmd.Flags().Lookup("type"); f != nil {
+				f.Changed = false
+			}
+		}()
+
 		keyName := args[0]
-		if !agentKeygenEnclave {
+		mode, err := resolveAgentKeygenMode(cmd.Flags().Changed("enclave"), agentKeygenEnclave, cmd.Flags().Changed("type"), agentKeygenType)
+		if err != nil {
+			return err
+		}
+		switch mode {
+		case agent.KeyTypeEd25519:
 			rec, err := agent.GenerateVaultKey(ls, keyName)
 			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Generated biometric vault Ed25519 SSH key '%s' (zero plaintext written to disk).\n%s", rec.Name, rec.PublicKey)
 			return nil
+		case agent.KeyTypeMLDSA44Ed25519:
+			rec, err := agent.GenerateVaultCompositeKey(ls, keyName)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Generated biometric vault composite %s SSH key '%s' (zero plaintext written to disk).\n%s", ssh.KeyAlgoMLDSA44Ed25519, rec.Name, rec.PublicKey)
+			return nil
+		default:
+			rec, err := agent.GenerateEnclaveKey(keyName, globalBiometricReqs, nil)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Generated non-exportable Secure Enclave P-256 SSH key '%s'.\n%s", rec.Name, rec.PublicKey)
+			return nil
 		}
-		rec, err := agent.GenerateEnclaveKey(keyName, globalBiometricReqs, nil)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Generated non-exportable Secure Enclave P-256 SSH key '%s'.\n%s", rec.Name, rec.PublicKey)
-		return nil
 	},
 }
 
@@ -590,4 +591,5 @@ func init() {
 	agentMigrateCmd.Flags().BoolVar(&agentPassphraseStdin, "passphrase-stdin", false, "Read private key decryption passphrase from stdin")
 
 	agentKeygenCmd.Flags().BoolVar(&agentKeygenEnclave, "enclave", true, "Generate key inside hardware Secure Enclave (non-exportable P-256)")
+	agentKeygenCmd.Flags().StringVar(&agentKeygenType, "type", "", "SSH key type (enclave|ed25519|mldsa44-ed25519); defaults to --enclave setting")
 }

@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
@@ -61,6 +63,8 @@ type SSHKeyRecord struct {
 	KeyTag    string `json:"key_tag,omitempty"`
 }
 
+var sshKeysMu sync.Mutex
+
 func getSSHKeysPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -77,15 +81,23 @@ func getSSHKeysPath() (string, error) {
 	return keysPath, nil
 }
 
-func LoadSSHKeyRecords() ([]SSHKeyRecord, error) {
+func loadSSHKeyRecordsLocked() ([]SSHKeyRecord, error) {
 	path, err := getSSHKeysPath()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return []SSHKeyRecord{}, nil
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Clean(path))
+	defer func() { _ = root.Close() }()
+	base := filepath.Base(path)
+	if _, err := root.Lstat(base); os.IsNotExist(err) {
+		return []SSHKeyRecord{}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	data, err := root.ReadFile(base)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +108,13 @@ func LoadSSHKeyRecords() ([]SSHKeyRecord, error) {
 	return records, nil
 }
 
-func SaveSSHKeyRecords(records []SSHKeyRecord) error {
+func LoadSSHKeyRecords() ([]SSHKeyRecord, error) {
+	sshKeysMu.Lock()
+	defer sshKeysMu.Unlock()
+	return loadSSHKeyRecordsLocked()
+}
+
+func saveSSHKeyRecordsLocked(records []SSHKeyRecord) error {
 	path, err := getSSHKeysPath()
 	if err != nil {
 		return err
@@ -105,11 +123,52 @@ func SaveSSHKeyRecords(records []SSHKeyRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	tmpName := ".ssh_keys.json." + hex.EncodeToString(rnd[:]) + ".tmp"
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := root.Rename(tmpName, filepath.Base(path)); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func SaveSSHKeyRecords(records []SSHKeyRecord) error {
+	sshKeysMu.Lock()
+	defer sshKeysMu.Unlock()
+	return saveSSHKeyRecordsLocked(records)
 }
 
 func upsertSSHKeyRecord(rec SSHKeyRecord) error {
-	records, err := LoadSSHKeyRecords()
+	sshKeysMu.Lock()
+	defer sshKeysMu.Unlock()
+	records, err := loadSSHKeyRecordsLocked()
 	if err != nil {
 		return fmt.Errorf("failed to load public key records: %w", err)
 	}
@@ -124,19 +183,16 @@ func upsertSSHKeyRecord(rec SSHKeyRecord) error {
 	if !exists {
 		records = append(records, rec)
 	}
-	if err := SaveSSHKeyRecords(records); err != nil {
+	if err := saveSSHKeyRecordsLocked(records); err != nil {
 		return fmt.Errorf("failed to save public key records: %w", err)
 	}
 	return nil
 }
 
 func validateMigrationInputs(ls *locksmith.Locksmith, keyPath, name string) (string, string, error) {
-	if ls == nil {
-		return "", "", errors.New("locksmith instance is nil")
-	}
-	cleanName := strings.TrimSpace(name)
-	if cleanName == "" || strings.ContainsAny(cleanName, "/\\\x00 \t\r\n") {
-		return "", "", fmt.Errorf("invalid SSH key name %q", name)
+	cleanName, err := validateVaultKeyName(ls, name)
+	if err != nil {
+		return "", "", err
 	}
 	cleanPath := filepath.Clean(strings.TrimSpace(keyPath))
 	if cleanPath == "" || cleanPath == "." {
@@ -237,42 +293,53 @@ func MigrateKey(ls *locksmith.Locksmith, keyPath, name string, passphrase []byte
 	return &rec, nil
 }
 
-// GenerateVaultKey creates a fresh Ed25519 SSH keypair strictly in RAM, stores the private key
-// directly inside Locksmith's biometric vault (zero disk writes), zeroizes all in-memory secret
-// buffers, and persists only the public key to ~/.locksmith/ssh_keys.json.
-func GenerateVaultKey(ls *locksmith.Locksmith, name string) (*SSHKeyRecord, error) {
+func validateVaultKeyName(ls *locksmith.Locksmith, name string) (string, error) {
 	if ls == nil {
-		return nil, errors.New("locksmith instance is nil")
+		return "", errors.New("locksmith instance is nil")
 	}
 	cleanName := strings.TrimSpace(name)
-	if cleanName == "" || strings.ContainsAny(cleanName, "/\\\x00 \t\r\n") {
-		return nil, fmt.Errorf("invalid SSH key name %q", name)
+	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsAny(cleanName, "/\\\x00 \t\r\n") {
+		return "", fmt.Errorf("invalid SSH key name %q", name)
 	}
+	return cleanName, nil
+}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+func storeVaultSSHKey(ls *locksmith.Locksmith, cleanName string, priv crypto.PrivateKey, pub crypto.PublicKey, expectedType string) (*SSHKeyRecord, error) {
+	sshPub, err := ssh.NewPublicKey(pub)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate Ed25519 keypair: %w", err)
+		return nil, fmt.Errorf("failed to derive SSH public key: %w", err)
 	}
-	defer slice.ExplicitBzero(priv)
+	if expectedType != "" && sshPub.Type() != expectedType {
+		return nil, fmt.Errorf("unexpected SSH public key type %q (expected %q)", sshPub.Type(), expectedType)
+	}
 
 	block, err := ssh.MarshalPrivateKey(priv, cleanName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal Ed25519 private key: %w", err)
+		return nil, fmt.Errorf("failed to marshal SSH private key: %w", err)
 	}
 	defer slice.ExplicitBzero(block.Bytes)
 
 	pemBytes := pem.EncodeToMemory(block)
 	defer slice.ExplicitBzero(pemBytes)
 
-	sshPub, err := ssh.NewPublicKey(pub)
+	// Pre-flight public key registry before writing secret material so symlink/JSON errors fail closed
+	// without leaving an orphan secret in the vault.
+	existingRecords, err := LoadSSHKeyRecords()
 	if err != nil {
-		return nil, fmt.Errorf("failed to derive SSH public key: %w", err)
+		return nil, fmt.Errorf("failed to load public key records: %w", err)
+	}
+	alreadyRecorded := false
+	for _, existing := range existingRecords {
+		if existing.Name == cleanName {
+			alreadyRecorded = true
+			break
+		}
 	}
 
 	secretName := "ssh/" + cleanName
 	forever := time.Now().Add(365 * 24 * time.Hour * 10)
 	if err := ls.SetWithBiometrics(secretName, pemBytes, forever, ls.Options.RequireBiometrics); err != nil {
-		return nil, fmt.Errorf("failed to store Ed25519 key in Locksmith vault: %w", err)
+		return nil, fmt.Errorf("failed to store SSH key in Locksmith vault: %w", err)
 	}
 
 	rec := SSHKeyRecord{
@@ -281,9 +348,52 @@ func GenerateVaultKey(ls *locksmith.Locksmith, name string) (*SSHKeyRecord, erro
 		Enclave:   false,
 	}
 	if err := upsertSSHKeyRecord(rec); err != nil {
+		if !alreadyRecorded && ls.Backend != nil {
+			_ = ls.Backend.Delete(ls.Service, secretName, false, "")
+			if ls.Cache != nil {
+				_ = ls.Cache.Delete(secretName)
+			}
+		}
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// GenerateVaultKey creates a fresh Ed25519 SSH keypair strictly in RAM, stores the private key
+// directly inside Locksmith's biometric vault (zero disk writes), zeroizes all in-memory secret
+// buffers, and persists only the public key to ~/.locksmith/ssh_keys.json.
+func GenerateVaultKey(ls *locksmith.Locksmith, name string) (*SSHKeyRecord, error) {
+	cleanName, err := validateVaultKeyName(ls, name)
+	if err != nil {
+		return nil, err
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate Ed25519 keypair: %w", err)
+	}
+	defer slice.ExplicitBzero(priv)
+
+	return storeVaultSSHKey(ls, cleanName, priv, pub, ssh.KeyAlgoED25519)
+}
+
+// GenerateVaultCompositeKey creates an opt-in OpenSSH 10.6+ composite
+// ssh-mldsa44-ed25519 keypair strictly in RAM, stores the private key directly
+// inside Locksmith's biometric vault (zero disk writes), zeroizes marshaled
+// secret buffers, and persists only the public key to ~/.locksmith/ssh_keys.json.
+// Internal fields of ssh.CompositePrivateKey are unexported and rely on Go GC.
+func GenerateVaultCompositeKey(ls *locksmith.Locksmith, name string) (*SSHKeyRecord, error) {
+	cleanName, err := validateVaultKeyName(ls, name)
+	if err != nil {
+		return nil, err
+	}
+
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate %s composite keypair: %w", ssh.KeyAlgoMLDSA44Ed25519, err)
+	}
+
+	return storeVaultSSHKey(ls, cleanName, priv, priv.Public(), ssh.KeyAlgoMLDSA44Ed25519)
 }
 
 func verifySecretStored(ls *locksmith.Locksmith, secretName string) bool {
@@ -408,6 +518,9 @@ func (a *LocksmithAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, e
 	signer, err := ssh.NewSignerFromKey(privKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create signer: %w", err)
+	}
+	if !bytes.Equal(signer.PublicKey().Marshal(), keyMarshal) {
+		return nil, errors.New("vault private key does not match requested public key")
 	}
 
 	return signer.Sign(rand.Reader, data)

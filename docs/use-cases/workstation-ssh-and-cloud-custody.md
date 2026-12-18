@@ -15,6 +15,22 @@ Private key bytes are generated inside the Apple Secure Enclave and **never ente
 locksmith agent keygen --enclave corp-github
 ```
 
+### Generate an Opt-In Composite Post-Quantum SSH Key (`ssh-mldsa44-ed25519`, OpenSSH 10.6+)
+Locksmith builds against `golang.org/x/crypto >= v0.62.0`, which prefers hybrid post-quantum `mlkem768x25519-sha256` key exchange by default (followed by P-384, P-521, and classical fallbacks) and supports opt-in OpenSSH 10.6+ composite `ssh-mldsa44-ed25519` user and host keys without breaking `ssh.FixedHostKey` compatibility for legacy `ssh-ed25519` peers:
+
+```bash
+# Generate an ssh-mldsa44-ed25519 composite key directly in Locksmith's biometric vault (zero disk writes)
+locksmith agent keygen pqc-github --type mldsa44-ed25519
+
+# After running `locksmith agent start` and setting SSH_AUTH_SOCK (requires OpenSSH 10.6+ client for ssh-mldsa44-ed25519 display):
+ssh-add -L
+
+# Import an existing OpenSSH 10.6+ composite private key (unencrypted or passphrased)
+locksmith agent migrate pqc-work ~/.ssh/id_mldsa44_ed25519 --passphrase-stdin --shred
+```
+
+Verify in Go client code via `agent.PreferredKeyExchanges()` (asserts `ssh.KeyExchangeMLKEM768X25519` is first) and `agent.NewSSHClientConfig(user, auth, hostKey, true)` (pins `hostKey` via `ssh.FixedHostKey` while promoting `ssh-mldsa44-ed25519` host keys ahead of legacy fallbacks).
+
 ### Migrate & Shred Existing OpenSSH Keys (Including Passphrased Keys)
 Import an existing key into Locksmith biometric storage, save only the public key in `~/.locksmith/ssh_keys.json`, zero-overwrite + unlink the plaintext private key, and preserve `<key>.pub`:
 
