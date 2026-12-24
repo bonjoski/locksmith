@@ -17,8 +17,9 @@ concurrency:
 
 jobs:
   paved-road-pr:
-    uses: bonjoski/.github/.github/workflows/paved-road-pr.yml@5c95f5f0b0d71a7bf076439e523fd52a61128d25
+    uses: bonjoski/.github/.github/workflows/paved-road-pr.yml@242ec0c0699762614460e52b87c035f0d9050600
     with:
+      kit_ref: "242ec0c0699762614460e52b87c035f0d9050600"
       base_ref: origin/main
       run_argus: true
       run_soulcaster: true
