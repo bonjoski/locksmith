@@ -4,3 +4,4 @@ paths:
   pkg/spiffe: bonjoski/locksmith/spiffe
   pkg/vault: bonjoski/locksmith/vault
   pkg/crypto: bonjoski/locksmith/crypto
+require_test_proof: true
