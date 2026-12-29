@@ -45,6 +45,7 @@ type LeaseManagerOptions struct {
 	DenyBinaries             []string
 	SpiffeRootCA             *x509.Certificate
 	RequireSpiffeAttestation bool
+	SecretNameChecker        func(key string) error
 }
 
 // SecretGetter abstracts the secret retrieval source (e.g. *Locksmith).
@@ -93,6 +94,7 @@ func NewLeaseManager(store SecretGetter, opts ...LeaseManagerOptions) *LeaseMana
 		opt.DenyBinaries = append([]string(nil), opts[0].DenyBinaries...)
 		opt.SpiffeRootCA = opts[0].SpiffeRootCA
 		opt.RequireSpiffeAttestation = opts[0].RequireSpiffeAttestation
+		opt.SecretNameChecker = opts[0].SecretNameChecker
 	}
 
 	lm := &LeaseManager{
@@ -177,31 +179,36 @@ func normalizeSpiffeRequest(req *protocol.LeaseRequest, peer *protocol.PeerCrede
 	}
 }
 
-// RequestLease evaluates a lease request against peer credentials and policy.
-func (lm *LeaseManager) RequestLease(req *protocol.LeaseRequest, peer *protocol.PeerCredentials) (*protocol.LeaseResponse, error) {
+func (lm *LeaseManager) checkLeaseRequestAccess(req *protocol.LeaseRequest, peer *protocol.PeerCredentials) (bool, error) {
 	if err := req.Validate(); err != nil {
-		lm.logLeaseDenied(req, peer, err.Error())
-		return &protocol.LeaseResponse{Status: protocol.StatusDenied, Error: err.Error()}, nil
+		return false, err
 	}
-
+	if lm.opts.SecretNameChecker != nil {
+		if err := lm.opts.SecretNameChecker(req.SecretName); err != nil {
+			return false, err
+		}
+	}
 	spiffeAttested, svidErr := lm.verifySpiffeSVID(req)
 	if svidErr != nil {
-		lm.logLeaseDenied(req, peer, svidErr.Error())
-		return &protocol.LeaseResponse{Status: protocol.StatusDenied, Error: svidErr.Error()}, nil
+		return false, svidErr
 	}
-
 	normalizeSpiffeRequest(req, peer)
-
 	if err := validatePeerCreds(req, peer, spiffeAttested); err != nil {
-		lm.logLeaseDenied(req, peer, err.Error())
-		return &protocol.LeaseResponse{Status: protocol.StatusDenied, Error: err.Error()}, nil
+		return false, err
 	}
-
 	if peer != nil {
 		if err := CheckBinaryAccessForExecutable(peer.ExePath, peer.ExeHash, lm.opts.AllowBinaries, lm.opts.DenyBinaries); err != nil {
-			lm.logLeaseDenied(req, peer, err.Error())
-			return &protocol.LeaseResponse{Status: protocol.StatusDenied, Error: err.Error()}, nil
+			return false, err
 		}
+	}
+	return spiffeAttested, nil
+}
+
+// RequestLease evaluates a lease request against peer credentials and policy.
+func (lm *LeaseManager) RequestLease(req *protocol.LeaseRequest, peer *protocol.PeerCredentials) (*protocol.LeaseResponse, error) {
+	if _, err := lm.checkLeaseRequestAccess(req, peer); err != nil {
+		lm.logLeaseDenied(req, peer, err.Error())
+		return &protocol.LeaseResponse{Status: protocol.StatusDenied, Error: err.Error()}, nil
 	}
 
 	lm.mu.Lock()

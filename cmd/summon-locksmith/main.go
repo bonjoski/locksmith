@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 	"github.com/bonjoski/locksmith/v2/pkg/slice"
+	"github.com/bonjoski/locksmith/v2/pkg/ux"
 )
 
 var version string
@@ -37,6 +39,16 @@ func run() int {
 	}
 
 	secretID := os.Args[1]
+
+	if epvpPol, epvpActive, envErr := epvp.LoadFromEnv(); envErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", envErr)
+		return ux.ExitPolicyDeny
+	} else if epvpActive {
+		if pErr := epvpPol.CheckSecretNameAllowed(secretID); pErr != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", pErr)
+			return ux.ExitPolicyDeny
+		}
+	}
 
 	// Initialize locksmith
 	ls, err := locksmith.New()

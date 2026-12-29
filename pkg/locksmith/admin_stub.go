@@ -26,6 +26,11 @@ func (l *Locksmith) SetWithContext(
 	sourceURL string,
 	metadata map[string]string,
 ) error {
+	if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return err
+		}
+	}
 	// Copy the value to avoid zeroing affecting cache storage
 	valCopy := make([]byte, len(value))
 	copy(valCopy, value)
@@ -66,6 +71,11 @@ func (l *Locksmith) SetWithContext(
 
 // Delete removes a secret from the backend and cache.
 func (l *Locksmith) Delete(key string) error {
+	if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return err
+		}
+	}
 	// Remove from cache if present
 	_ = l.Cache.Delete(key)
 	// Prompt for authentication (still uses configured prompt)

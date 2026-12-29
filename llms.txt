@@ -47,7 +47,7 @@
 - `locksmith cockpit [-d]`: [Human-Interactive] Launch the Locksmith Cockpit desktop application.
 - `locksmith doctor [--json] [--strict] [--home <dir>]`: [Agent-Safe: Opaque] Itemized read-only audit of workstation credential hygiene, hardware enclave, macOS code signature & hardened runtime, and `~/.locksmith/*.sock` socket liveness (`PASS`/`WARN`/`FAIL`/`SKIPPED`, `VERIFIED`/`DEGRADED` verdict, `--strict` fails closed on warnings, zero Touch ID prompts).
 - `locksmith integrations <aliases|doctor|migrate|scrub>`: [Human-Interactive] Scan, migrate, and scrub plaintext tokens in CLI integration configs.
-- `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe: Opaque] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts).
+- `locksmith policy <manifest|validate> [--stdin]`: [Agent-Safe: Opaque] Emit canonical PPMS v1 policy manifest JSON or validate EPVP v1 policy blocks via stdin (zero Touch ID prompts); set `BONJOSKI_POLICY_LOCKSMITH` (`<=64 KiB`) for fail-closed startup enforcement (exit `10` redacted error; `help`/`version`/`doctor`/`policy manifest|validate` exempt).
 - `locksmith version [--json]`: [Agent-Safe: Opaque] Print version and build provenance (`version`, `commit`, `build_date`, `go_version`, `codesigned`).
 
 ## Canonical Exit Codes

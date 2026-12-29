@@ -18,6 +18,11 @@ const defaultRotationOperationTimeout = 30 * time.Second
 
 // RotateSecret executes the configured in-process Go rotator for the given key and updates the vault.
 func (l *Locksmith) RotateSecret(key string) error {
+	if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return err
+		}
+	}
 	currentSecret, err := l.getSecretNoRotate(key)
 	if err != nil {
 		return fmt.Errorf("failed to load secret '%s' before rotation: %w", key, err)

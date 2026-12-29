@@ -63,6 +63,15 @@ func (lm *LeaseManager) MintOpaqueLease(req *protocol.MintOpaqueLeaseRequest, pe
 			Error:  err.Error(),
 		}, nil
 	}
+	if lm.opts.SecretNameChecker != nil {
+		if err := lm.opts.SecretNameChecker(req.SecretName); err != nil {
+			lm.logOpaqueAudit(req.SecretName, req.SpiffeID, peer, audit.OutcomeDenied, err.Error())
+			return &protocol.MintOpaqueLeaseResponse{
+				Status: protocol.StatusDenied,
+				Error:  err.Error(),
+			}, nil
+		}
+	}
 	if err := validateOpaquePeer(req.ClientPID, req.ProcessStartTime, req.ClientBinaryHash, peer, lm.opts.AllowBinaries, lm.opts.DenyBinaries); err != nil {
 		lm.logOpaqueAudit(req.SecretName, req.SpiffeID, peer, audit.OutcomeDenied, err.Error())
 		return &protocol.MintOpaqueLeaseResponse{
@@ -108,7 +117,11 @@ func (lm *LeaseManager) MintOpaqueLease(req *protocol.MintOpaqueLeaseRequest, pe
 	}
 
 	envVar := req.EffectiveEnvVar()
-	expiresAt := now.Add(req.LeaseTTL)
+	ttl := req.LeaseTTL
+	if lm.opts.MaxTTL > 0 && ttl > lm.opts.MaxTTL {
+		ttl = lm.opts.MaxTTL
+	}
+	expiresAt := now.Add(ttl)
 
 	ol := &opaqueLease{
 		leaseID:      leaseID,
@@ -125,7 +138,7 @@ func (lm *LeaseManager) MintOpaqueLease(req *protocol.MintOpaqueLeaseRequest, pe
 	}
 
 	// Proactively zeroize and delete on TTL expiration even if never redeemed.
-	ol.expiryTimer = time.AfterFunc(req.LeaseTTL, func() {
+	ol.expiryTimer = time.AfterFunc(ttl, func() {
 		lm.expireOpaqueLease(leaseID)
 	})
 

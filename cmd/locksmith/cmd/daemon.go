@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 	"github.com/bonjoski/locksmith/v2/pkg/ux"
 	"github.com/spf13/cobra"
@@ -52,10 +53,24 @@ Lifecycle subcommands (100% non-interactive, zero Touch ID prompts):
 			}
 		}
 
+		epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+		if envErr != nil {
+			return newInvalidPolicyFixForward(envErr)
+		}
+
 		lmOpts := locksmith.LeaseManagerOptions{
 			DefaultTTL:    daemonDefaultTTL,
 			MaxTTL:        1 * time.Hour,
 			WatchInterval: daemonWatchInterval,
+		}
+		if epvpActive {
+			lmOpts.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+			if maxSec := epvpPol.MaxLeaseSeconds(3600); maxSec > 0 {
+				lmOpts.MaxTTL = time.Duration(maxSec) * time.Second
+			}
+			if lmOpts.DefaultTTL > lmOpts.MaxTTL {
+				lmOpts.DefaultTTL = lmOpts.MaxTTL
+			}
 		}
 
 		lm := locksmith.NewLeaseManager(ls, lmOpts)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/ca"
+	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/spiffe"
 	"github.com/spf13/cobra"
 	"golang.org/x/time/rate"
@@ -587,6 +588,32 @@ Defaults to generating server certificates for 127.0.0.1 and localhost.
 Use --client to issue mTLS agent authentication certificates.
 Use --spiffe to issue short-lived ephemeral SPIFFE X.509-SVIDs (with --ttl).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		effectiveTTL := caTTL
+		if caSpiffeID != "" {
+			if effectiveTTL <= 0 {
+				effectiveTTL = ca.DefaultSVIDTTL
+			}
+		} else {
+			effectiveDays := caDays
+			if effectiveDays <= 0 {
+				effectiveDays = ca.DefaultCertValidity
+			}
+			if effectiveDays > 3650 {
+				if err := checkCACommandPolicy(3651*24*time.Hour, caSpiffeID); err != nil {
+					return err
+				}
+				return newPolicyBlockFixForward("LOCKSMITH_POLICY_CERT_DENIED", &epvp.PolicyError{
+					Field:   "max_cert_ttl_hours",
+					Code:    "POLICY_BLOCK",
+					Message: "requested certificate validity days exceeds safe upper bound (3650d)",
+				}, "Certificate validity days must not overflow duration checks.")
+			}
+			effectiveTTL = time.Duration(effectiveDays) * 24 * time.Hour
+		}
+		if err := checkCACommandPolicy(effectiveTTL, caSpiffeID); err != nil {
+			return err
+		}
+
 		rootCA, err := loadRootCA()
 		if err != nil {
 			return err
@@ -799,6 +826,21 @@ Supports atomic rotation and background auto-renewal with --renew.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if caExportOutDir == "" {
 			return errors.New("--out-dir is required for container-export")
+		}
+		effectiveTTL := caTTL
+		if effectiveTTL <= 0 {
+			effectiveTTL = ca.DefaultSVIDTTL
+		}
+		effectiveSpiffe := caSpiffeID
+		if effectiveSpiffe == "" {
+			defaultName := caExportName
+			if defaultName == "" {
+				defaultName = "workload"
+			}
+			effectiveSpiffe = fmt.Sprintf("spiffe://bonjoski.local/ns/dev/sa/%s", defaultName)
+		}
+		if err := checkCACommandPolicy(effectiveTTL, effectiveSpiffe); err != nil {
+			return err
 		}
 
 		rootCA, err := loadRootCA()
@@ -1034,6 +1076,16 @@ var caServeSpiffeCmd = &cobra.Command{
 Provides zero-dependency X.509-SVID issuance and attestation for local developer containers,
 microservices, and Aegisbox microVMs with kernel-level peer attestation (Darwin LOCAL_PEERCRED, Linux SO_PEERCRED).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if epvpPol, epvpActive, envErr := epvp.LoadFromEnv(); envErr != nil {
+			return newInvalidPolicyFixForward(envErr)
+		} else if epvpActive && !epvpPol.CertIssuanceEnabled {
+			return newPolicyBlockFixForward("LOCKSMITH_POLICY_CERT_DENIED", &epvp.PolicyError{
+				Field:   "cert_issuance_enabled",
+				Code:    "POLICY_BLOCK",
+				Message: "SPIFFE CA server is disabled by cert_issuance_enabled=false policy",
+			}, "BONJOSKI_POLICY_LOCKSMITH disables certificate issuance.")
+		}
+
 		rootCA, err := loadRootCA()
 		if err != nil {
 			return err

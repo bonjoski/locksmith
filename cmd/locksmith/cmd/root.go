@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 	"github.com/bonjoski/locksmith/v2/pkg/ux"
 	"github.com/spf13/cobra"
@@ -71,6 +72,23 @@ var rootCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		var (
+			epvpPol    epvp.Policy
+			epvpActive bool
+		)
+		if !isPolicyExemptCobraCmd(cmd) {
+			var envErr error
+			epvpPol, epvpActive, envErr = epvp.LoadFromEnv()
+			if envErr != nil {
+				return newInvalidPolicyFixForward(envErr)
+			}
+			if epvpActive {
+				if err := enforceSecretPolicyForCommand(cmd, args, epvpPol); err != nil {
+					return err
+				}
+			}
+		}
+
 		// Read-only diagnostic, dry-run, lease-status, and version commands must never trigger Touch ID or keychain init.
 		if shouldSkipVaultInit(cmd) {
 			return nil
@@ -115,12 +133,18 @@ var rootCmd = &cobra.Command{
 				return fmt.Errorf("error initializing locksmith: %w", err)
 			}
 			ls.Config = cfg
+			if epvpActive {
+				ls.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+			}
 		} else {
 			// Apply config to injected test double
 			ls.Options.RequireBiometrics = globalBiometricReqs && !nonInteractive
 			ls.Options.OnlyCached = nonInteractive
 			ls.Options.PromptMessage = cfg.Auth.PromptMessage
 			ls.Config = cfg
+			if epvpActive {
+				ls.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+			}
 		}
 
 		return nil
@@ -148,6 +172,15 @@ func Execute(v string) {
 			newArgs = append(newArgs, os.Args[1:]...)
 			os.Args = newArgs
 		}
+	}
+	if err := startupPolicyPreflight(os.Args[1:]); err != nil {
+		asJSON := jsonOutput || hasJSONFlag(os.Args[1:])
+		code := ux.RenderError(rootCmd.ErrOrStderr(), err, ux.RenderErrorOptions{
+			AsJSON:  asJSON,
+			ShowWhy: showWhy,
+			Quiet:   globalQuiet,
+		})
+		os.Exit(code)
 	}
 	if err := rootCmd.Execute(); err != nil {
 		asJSON := jsonOutput || hasJSONFlag(os.Args[1:])

@@ -705,3 +705,5 @@ locksmith policy manifest
 # Validate an EPVP v1 policy envelope via stdin (exits 0 if valid, 1 if invalid)
 echo '{"protocol_version":"1.0","tool":"locksmith","policy":{"biometric_required":true,"max_lease_duration_minutes":15}}' | locksmith policy validate --stdin
 ```
+
+Set `BONJOSKI_POLICY_LOCKSMITH` to enforce an EPVP policy block fail-closed at startup across all operational subcommands, `daemon`, and `summon-locksmith` (exit `10` with redacted UB-CLI-v2 output, JSON with `--json`, on invalid or oversized `>64 KiB` policies; enforces `disallowed_secret_prefixes` centrally across vault/lease/rotation operations, `mcp_enabled`, `allowed_mcp_tools` [include `"checkout_lease"` when calling `locksmith_checkout_lease`; empty lists deny all], `max_lease_duration_minutes`, `cert_issuance_enabled`, `max_cert_ttl_hours`, and `allowed_spiffe_id_patterns` [trailing `/*` only] across `ca issue`, `ca container-export`, and `ca serve-spiffe`; `help`, `version`, `doctor`, and `policy manifest|validate` remain exempt).

@@ -13,6 +13,8 @@ import (
 type FixForwardError struct {
 	Tool           string   `json:"tool"`
 	Code           string   `json:"code"`
+	EnvVar         string   `json:"env_var,omitempty"`
+	Field          string   `json:"field,omitempty"`
 	Summary        string   `json:"summary"`
 	RemediationCmd string   `json:"remediation_cmd"`
 	WhyOneLiner    string   `json:"why"`
@@ -33,6 +35,8 @@ func (e *FixForwardError) renderJSON(w io.Writer) error {
 	sanitized := FixForwardError{
 		Tool:           sanitizeSingleLine(e.Tool),
 		Code:           sanitizeSingleLine(e.Code),
+		EnvVar:         sanitizeSingleLine(e.EnvVar),
+		Field:          sanitizeSingleLine(e.Field),
 		Summary:        sanitizeSingleLine(e.Summary),
 		RemediationCmd: sanitizeSingleLine(e.RemediationCmd),
 		WhyOneLiner:    sanitizeSingleLine(e.WhyOneLiner),
@@ -213,6 +217,11 @@ func ValidateRemediationToken(token string) bool {
 // SanitizeTerminalText strips ESC, CSI, OSC, DCS/SOS/PM/APC, C0/C1 controls, DEL, and bidi overrides.
 func SanitizeTerminalText(s string) string {
 	return sanitizeTerminalText(s)
+}
+
+// SanitizeSingleLine strips terminal escape sequences and flattens newlines/tabs into spaces.
+func SanitizeSingleLine(s string) string {
+	return sanitizeSingleLine(s)
 }
 
 func sanitizeSingleLine(s string) string {

@@ -32,6 +32,11 @@ func (l *Locksmith) SetWithContext(
 	metadata map[string]string,
 ) error {
 	defer zeroBytes(value)
+	if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return err
+		}
+	}
 
 	valCopy := make([]byte, len(value))
 	copy(valCopy, value)
@@ -65,6 +70,11 @@ func (l *Locksmith) SetWithContext(
 
 // Delete removes a secret from the keychain and cache
 func (l *Locksmith) Delete(key string) error {
+	if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return err
+		}
+	}
 	_ = l.Cache.Delete(key)
 	prompt := l.Options.getPrompt("Authentication required to delete secret '%s'", key)
 	err := l.Backend.Delete(l.Service, key, l.Options.RequireBiometrics, prompt)

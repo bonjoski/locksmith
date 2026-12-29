@@ -39,6 +39,8 @@ type Options struct {
 	// Audit tracking options
 	AuditIdentity string
 	DisableAudit  bool
+	// Optional fail-closed secret name policy hook (e.g. EPVP disallowed_secret_prefixes).
+	SecretNameChecker func(key string) error
 }
 
 func (o *Options) getPrompt(defaultPrompt, key string) string {
@@ -327,6 +329,16 @@ func (l *Locksmith) loadAndCacheSecret(key string, opts Options) (*Secret, error
 }
 
 func (l *Locksmith) getSecretNoRotateWithOptions(key string, opts Options) (*Secret, error) {
+	if opts.SecretNameChecker != nil {
+		if err := opts.SecretNameChecker(key); err != nil {
+			return nil, err
+		}
+	} else if l != nil && l.Options.SecretNameChecker != nil {
+		if err := l.Options.SecretNameChecker(key); err != nil {
+			return nil, err
+		}
+	}
+
 	// 1. Check Cache (skip if BypassCache is true)
 	if cached := l.checkActiveCache(key, opts); cached != nil {
 		return cached, nil

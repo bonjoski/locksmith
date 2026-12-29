@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
 	"github.com/bonjoski/locksmith/v2/pkg/slice"
@@ -26,6 +27,7 @@ var mcpAllowRawAgentSecrets bool
 type MCPServerOptions struct {
 	AllowRawAgentSecrets bool
 	DaemonSocketPath     string
+	Policy               *epvp.Policy
 }
 
 var mcpCmd = &cobra.Command{
@@ -37,12 +39,27 @@ Autonomous agents receive opaque ephemeral lease handles (locksmith_checkout_lea
 rather than raw plaintext secrets. Raw secret retrieval (locksmith_get_secret) is
 disabled by default unless --allow-raw-agent-secrets is explicitly passed.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+		if envErr != nil {
+			return newInvalidPolicyFixForward(envErr)
+		}
+		if epvpActive && !epvpPol.MCPEnabled {
+			return newPolicyBlockFixForward("LOCKSMITH_POLICY_MCP_DISABLED", &epvp.PolicyError{
+				Field:   "mcp_enabled",
+				Code:    "POLICY_BLOCK",
+				Message: "Locksmith MCP server is disabled by mcp_enabled=false policy",
+			}, "BONJOSKI_POLICY_LOCKSMITH disables MCP server execution.")
+		}
+
 		// 1. Initialize Locksmith with strict security
 		opts := locksmith.Options{
 			RequireBiometrics: true,
 			PromptMessage:     "AI is requesting access to '%s'. Touch ID to permit.",
 			BypassCache:       true,
 			AuditIdentity:     "mcp:tools",
+		}
+		if epvpActive {
+			opts.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
 		}
 		lsMcp, err := locksmith.NewWithOptions(opts)
 		if err != nil {
@@ -55,6 +72,9 @@ disabled by default unless --allow-raw-agent-secrets is explicitly passed.`,
 		mcpOpts := MCPServerOptions{
 			AllowRawAgentSecrets: mcpAllowRawAgentSecrets,
 			DaemonSocketPath:     detectReachableDaemonSocket(),
+		}
+		if epvpActive {
+			mcpOpts.Policy = &epvpPol
 		}
 		server, lm := newMCPServerWithOptions(lsMcp, mcpOpts)
 		defer func() {
@@ -132,8 +152,18 @@ func newMCPServerWithOptions(lsMcp *locksmith.Locksmith, mcpOpts MCPServerOption
 		Name:        "locksmith_get_secret",
 		Description: "Human-only raw secret retrieval (disabled by default for AI agents; use locksmith_checkout_lease for zero-exposure opaque handles).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GetSecretInput) (*mcp.CallToolResult, any, error) {
+		if mcpOpts.Policy != nil {
+			if err := mcpOpts.Policy.CheckMCPToolAllowed("locksmith_get_secret"); err != nil {
+				return buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_TOOL_BLOCKED", err.Error()), nil, nil
+			}
+		}
 		if !mcpOpts.AllowRawAgentSecrets {
 			return buildRawSecretBlockedResult(in.Name), nil, nil
+		}
+		if mcpOpts.Policy != nil {
+			if err := mcpOpts.Policy.CheckSecretNameAllowed(in.Name); err != nil {
+				return buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_SECRET_BLOCKED", err.Error()), nil, nil
+			}
 		}
 		if strings.TrimSpace(in.Name) == "" {
 			return buildUBMCPErrorResult(&ux.UBMCPError{
@@ -160,6 +190,11 @@ func newMCPServerWithOptions(lsMcp *locksmith.Locksmith, mcpOpts MCPServerOption
 		Name:        "locksmith_list_secrets",
 		Description: "List all secret names stored in the local Locksmith vault.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
+		if mcpOpts.Policy != nil {
+			if err := mcpOpts.Policy.CheckMCPToolAllowed("locksmith_list_secrets"); err != nil {
+				return buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_TOOL_BLOCKED", err.Error()), nil, nil
+			}
+		}
 		secrets, err := lsMcp.List()
 		if err != nil {
 			return classifyLocksmithMCPError(err, ""), nil, nil
@@ -176,7 +211,7 @@ func newMCPServerWithOptions(lsMcp *locksmith.Locksmith, mcpOpts MCPServerOption
 		Name:        "locksmith_checkout_lease",
 		Description: "Mint an opaque short-lived secret lease handle (60-300s TTL) for sandboxed FD=3 injection via airlock_exec or aegisbox_exec. Never returns raw secret bytes.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in CheckoutLeaseInput) (*mcp.CallToolResult, any, error) {
-		out, errRes := handleCheckoutLease(lm, mcpOpts.DaemonSocketPath, in)
+		out, errRes := handleCheckoutLeaseWithPolicy(lm, mcpOpts.DaemonSocketPath, in, mcpOpts.Policy)
 		if errRes != nil {
 			return errRes, nil, nil
 		}
@@ -203,6 +238,41 @@ type CheckoutLeaseOutput struct {
 }
 
 func handleCheckoutLease(lm *locksmith.LeaseManager, daemonSocketPath string, in CheckoutLeaseInput) (*CheckoutLeaseOutput, *mcp.CallToolResult) {
+	return handleCheckoutLeaseWithPolicy(lm, daemonSocketPath, in, nil)
+}
+
+func checkCheckoutLeasePolicy(pol *epvp.Policy, secretName string) *mcp.CallToolResult {
+	if pol == nil {
+		return nil
+	}
+	if err := pol.CheckMCPToolAllowed("locksmith_checkout_lease"); err != nil {
+		return buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_TOOL_BLOCKED", err.Error())
+	}
+	if err := pol.CheckSecretNameAllowed(secretName); err != nil {
+		return buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_SECRET_BLOCKED", err.Error())
+	}
+	return nil
+}
+
+func checkCheckoutSPIFFEAndClampTTL(pol *epvp.Policy, rawSpiffeID, resolvedSpiffeID string, ttlSeconds int) (int, *mcp.CallToolResult) {
+	if pol == nil {
+		return ttlSeconds, nil
+	}
+	if strings.TrimSpace(rawSpiffeID) != "" || len(pol.AllowedSPIFFEIDPatterns) == 0 {
+		if err := pol.CheckSPIFFEIDAllowed(resolvedSpiffeID); err != nil {
+			return ttlSeconds, buildPolicyBlockedMCPResult("LOCKSMITH_POLICY_SPIFFE_DENIED", err.Error())
+		}
+	}
+	if maxSec := pol.MaxLeaseSeconds(300); maxSec > 0 && ttlSeconds > maxSec {
+		return maxSec, nil
+	}
+	return ttlSeconds, nil
+}
+
+func handleCheckoutLeaseWithPolicy(lm *locksmith.LeaseManager, daemonSocketPath string, in CheckoutLeaseInput, pol *epvp.Policy) (*CheckoutLeaseOutput, *mcp.CallToolResult) {
+	if errRes := checkCheckoutLeasePolicy(pol, in.SecretName); errRes != nil {
+		return nil, errRes
+	}
 	if lm == nil && daemonSocketPath == "" {
 		return nil, buildUBMCPErrorResult(&ux.UBMCPError{
 			SchemaVersion:  "ub-cli-v2",
@@ -219,9 +289,19 @@ func handleCheckoutLease(lm *locksmith.LeaseManager, daemonSocketPath string, in
 	if errRes != nil {
 		return nil, errRes
 	}
+	var pErrRes *mcp.CallToolResult
+	in.TTLSeconds, pErrRes = checkCheckoutSPIFFEAndClampTTL(pol, in.SpiffeID, spiffeID, in.TTLSeconds)
+	if pErrRes != nil {
+		return nil, pErrRes
+	}
 	mintReq, peer, err := buildOpaqueLeaseMintRequest(in, spiffeID, sessionID, targetEnvVar)
 	if err != nil {
 		return nil, classifyLocksmithMCPError(err, in.SecretName)
+	}
+	if pol != nil {
+		if maxDur := time.Duration(pol.MaxLeaseSeconds(300)) * time.Second; maxDur > 0 && mintReq.LeaseTTL > maxDur {
+			mintReq.LeaseTTL = maxDur
+		}
 	}
 	resp, err := dispatchOpaqueLeaseMint(lm, daemonSocketPath, mintReq, peer)
 	if err != nil {
@@ -380,6 +460,19 @@ func resolveMCPSessionID(requested string) (string, error) {
 		return "", err
 	}
 	return "sess_mcp_" + hex.EncodeToString(b), nil
+}
+
+func buildPolicyBlockedMCPResult(code, summary string) *mcp.CallToolResult {
+	return buildUBMCPErrorResult(&ux.UBMCPError{
+		SchemaVersion:  "ub-cli-v2",
+		Tool:           "locksmith",
+		Code:           code,
+		ExitCode:       ux.ExitPolicyDeny,
+		Retryable:      false,
+		Summary:        summary,
+		RemediationCmd: "locksmith policy validate --stdin",
+		Why:            "Operation was blocked by BONJOSKI_POLICY_LOCKSMITH policy.",
+	})
 }
 
 func buildRawSecretBlockedResult(secretName string) *mcp.CallToolResult {
