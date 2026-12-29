@@ -255,10 +255,10 @@ func inspectAgentSocket(sockPath string) (agentSocketStatus, error) {
 			st.Detail = oErr.Error()
 			return st, oErr
 		}
-		if pfi.Mode().Perm()&0077 != 0 {
+		if pErr := verifySocketPerms(pfi, "parent directory "+parent, 0700); pErr != nil {
 			st.Unsafe = true
-			st.Detail = fmt.Sprintf("parent directory %s has loose permissions %04o (expected 0700)", parent, pfi.Mode().Perm())
-			return st, errors.New(st.Detail)
+			st.Detail = pErr.Error()
+			return st, pErr
 		}
 	}
 
@@ -283,10 +283,10 @@ func inspectAgentSocket(sockPath string) (agentSocketStatus, error) {
 		st.Detail = oErr.Error()
 		return st, oErr
 	}
-	if fi.Mode().Perm()&0077 != 0 {
+	if pErr := verifySocketPerms(fi, "socket "+sockPath, 0600); pErr != nil {
 		st.Unsafe = true
-		st.Detail = fmt.Sprintf("socket %s has loose permissions %04o (expected 0600)", sockPath, fi.Mode().Perm())
-		return st, errors.New(st.Detail)
+		st.Detail = pErr.Error()
+		return st, pErr
 	}
 
 	conn, dErr := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
@@ -302,11 +302,17 @@ func inspectAgentSocket(sockPath string) (agentSocketStatus, error) {
 }
 
 func safeRemoveAgentSocket(sockPath string) error {
+	if err := verifySocketRemovalSupported(); err != nil {
+		return err
+	}
 	parent := filepath.Dir(sockPath)
 	base := filepath.Base(sockPath)
 	pfi, pErr := os.Lstat(parent)
-	if pErr != nil || pfi.Mode()&os.ModeSymlink != 0 || !pfi.IsDir() || pfi.Mode().Perm()&0077 != 0 {
+	if pErr != nil || pfi.Mode()&os.ModeSymlink != 0 || !pfi.IsDir() {
 		return fmt.Errorf("unsafe agent socket directory %s", parent)
+	}
+	if err := verifySocketPerms(pfi, parent, 0700); err != nil {
+		return fmt.Errorf("unsafe agent socket directory %s: %w", parent, err)
 	}
 	if err := verifySocketOwner(pfi, parent); err != nil {
 		return err
@@ -316,9 +322,16 @@ func safeRemoveAgentSocket(sockPath string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	rfi, rErr := root.Stat(".")
+	if rErr != nil || !os.SameFile(pfi, rfi) {
+		return fmt.Errorf("unsafe agent socket directory %s changed during open", parent)
+	}
 	fi, lErr := root.Lstat(base)
-	if lErr != nil || fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 {
+	if lErr != nil || fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("refusing unsafe non-socket or symlink removal at %s", sockPath)
+	}
+	if err := verifySocketPerms(fi, sockPath, 0600); err != nil {
+		return fmt.Errorf("refusing socket removal due to loose permissions at %s: %w", sockPath, err)
 	}
 	if err := verifySocketOwner(fi, sockPath); err != nil {
 		return err
@@ -384,7 +397,10 @@ var agentHealthCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		st, _ := inspectAgentSocket(sockPath)
+		st, inspectErr := inspectAgentSocket(sockPath)
+		if inspectErr != nil && st.Detail == "" {
+			st.Detail = inspectErr.Error()
+		}
 		if jsonOutput {
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetEscapeHTML(false)
@@ -398,6 +414,17 @@ var agentHealthCmd = &cobra.Command{
 				state = "HEALTHY"
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", state, st.SocketPath, st.Detail)
+		}
+		if inspectErr != nil {
+			return &ux.FixForwardError{
+				Tool:           "locksmith",
+				Code:           "LOCKSMITH_UNSAFE_AGENT_SOCKET",
+				Summary:        st.Detail,
+				RemediationCmd: fmt.Sprintf("rm -f %s", shellSingleQuote(sockPath)),
+				WhyOneLiner:    "Refusing symlinked or untrusted SSH agent socket path.",
+				ExitCode:       2,
+				Rendered:       jsonOutput,
+			}
 		}
 		if !st.Reachable {
 			return &ux.FixForwardError{
@@ -503,12 +530,14 @@ var agentStopCmd = &cobra.Command{
 			return nil
 		}
 		if jsonOutput {
-			_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+			if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 				"socket_path": sockPath,
 				"stopped":     false,
 				"reachable":   true,
 				"detail":      "Foreground SSH agent active; terminate owning agent process (Ctrl-C/SIGTERM)",
-			})
+			}); err != nil {
+				return err
+			}
 		}
 		return &ux.FixForwardError{
 			Tool:           "locksmith",
