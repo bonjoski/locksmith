@@ -39,7 +39,10 @@ func TestAdversarial_ZeroDiskResidue(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)
 
-	tempDir := os.TempDir()
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TEMP", tempDir)
+	t.Setenv("TMP", tempDir)
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatalf("failed getting user home: %v", err)

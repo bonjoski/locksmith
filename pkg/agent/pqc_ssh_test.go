@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ func TestPQCSSH_PreferredKeyExchangesAndHostKeyAlgos(t *testing.T) {
 func TestPQCSSH_GenerateVaultCompositeKeyAndAgentRoundTrip(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentBackend{secrets: make(map[string][]byte)}
 	mc := &mockAgentCache{secrets: make(map[string]locksmith.Secret)}
@@ -112,6 +114,7 @@ func TestPQCSSH_GenerateVaultCompositeKeyAndAgentRoundTrip(t *testing.T) {
 func TestPQCSSH_AgentSignRejectsVaultKeySubstitution(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentBackend{secrets: make(map[string][]byte)}
 	mc := &mockAgentCache{secrets: make(map[string]locksmith.Secret)}
@@ -273,6 +276,7 @@ func newLocksmithAgentClient(t *testing.T, ag *LocksmithAgent) sshAgent.Extended
 func TestPQCSSH_EndToEndHandshakeCompositeAndLegacy(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentBackend{secrets: make(map[string][]byte)}
 	mc := &mockAgentCache{secrets: make(map[string]locksmith.Secret)}
@@ -350,6 +354,7 @@ func TestPQCSSH_EndToEndHandshakeCompositeAndLegacy(t *testing.T) {
 func TestPQCSSH_MigrateCompositeKeyWithPassphraseAndShred(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
 	if err != nil {
@@ -414,6 +419,7 @@ func TestPQCSSH_ClientConfigRejectsNilHostKey(t *testing.T) {
 func TestPQCSSH_SymlinkedRegistryAndConcurrentUpsert(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentBackend{secrets: make(map[string][]byte)}
 	mc := &mockAgentCache{secrets: make(map[string]locksmith.Secret)}
@@ -429,20 +435,23 @@ func TestPQCSSH_SymlinkedRegistryAndConcurrentUpsert(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("[]"), 0600); err != nil {
 		t.Fatalf("write victim: %v", err)
 	}
-	if err := os.Symlink(victim, filepath.Join(lockDir, "ssh_keys.json")); err != nil {
-		t.Fatalf("symlink ssh_keys.json: %v", err)
-	}
-	if _, err := GenerateVaultCompositeKey(ls, "orphan-check"); err == nil {
-		t.Fatal("expected symlinked ssh_keys.json to fail closed")
-	}
-	if _, exists := mb.secrets["ssh/orphan-check"]; exists {
-		t.Fatal("vault key was persisted despite symlinked ssh_keys.json failure")
+	symPath := filepath.Join(lockDir, "ssh_keys.json")
+	if symErr := os.Symlink(victim, symPath); symErr != nil {
+		t.Logf("skipping symlinked ssh_keys.json check on %s (symlink unavailable): %v", runtime.GOOS, symErr)
+	} else {
+		if _, err := GenerateVaultCompositeKey(ls, "orphan-check"); err == nil {
+			t.Fatal("expected symlinked ssh_keys.json to fail closed")
+		}
+		if _, exists := mb.secrets["ssh/orphan-check"]; exists {
+			t.Fatal("vault key was persisted despite symlinked ssh_keys.json failure")
+		}
+		// 2. Clean up symlink before concurrent upsert check.
+		if err := os.Remove(symPath); err != nil {
+			t.Fatalf("remove symlink: %v", err)
+		}
 	}
 
 	// 2. Concurrent N=8 upserts preserve all 8 records with atomic rename.
-	if err := os.Remove(filepath.Join(lockDir, "ssh_keys.json")); err != nil {
-		t.Fatalf("remove symlink: %v", err)
-	}
 	const workers = 8
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)

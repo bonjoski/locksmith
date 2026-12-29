@@ -18,3 +18,14 @@ func verifySocketOwner(fi os.FileInfo, path string) error {
 	}
 	return nil
 }
+
+func verifySocketPerms(fi os.FileInfo, path string, expected uint32) error {
+	if fi.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("%s has loose permissions %04o (expected %04o)", path, fi.Mode().Perm(), expected)
+	}
+	return nil
+}
+
+func verifySocketRemovalSupported() error {
+	return nil
+}

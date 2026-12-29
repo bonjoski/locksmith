@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,7 @@ func newW5AgentSockDir(t *testing.T) (string, string) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	sockDir := filepath.Join(home, ".locksmith")
 	if err := os.MkdirAll(sockDir, 0700); err != nil {
 		t.Fatal(err)
@@ -126,6 +128,9 @@ func TestW5_AgentStatusHealthEnvAndBadges(t *testing.T) {
 }
 
 func TestW5_AgentGCLiveStaleSymlinkAndPerms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain socket test")
+	}
 	sockDir, sockPath := newW5AgentSockDir(t)
 
 	outside := filepath.Join(t.TempDir(), "victim")
