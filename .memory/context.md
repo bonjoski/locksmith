@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- ci(workflows): deduplicate macOS tests and move fuzzing to weekly Ubuntu
 - fix(rotator,gitsign,slice): bound HTTP/stdin/FD reads, harden rotator redirects/HTTPS, and fix slice_other async write
 - deps(desktop): bump vite to 8.4.6 and postcss-selector-parser to 6.1.6
 - chore(release): bump version to v3.7.0
 - feat(epvp): enforce BONJOSKI_POLICY_LOCKSMITH fail-closed across CLI, vault, CA, daemon, and MCP
-- fix(agent): resolve errcheck lint findings and Windows socket/test compatibility (#159)
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

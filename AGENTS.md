@@ -135,8 +135,6 @@ golangci-lint run
 
 ---
 
-## 8. Strict Commit & Signing Invariants
+## 8. Commit, Signing & Audit Invariants
 
-1. **Explicit Prior Approval:** NEVER execute `git commit` (even locally on a feature branch) without explicitly presenting the diff and test results to the user and asking for approval first.
-2. **Cryptographic Signing:** Every commit must be cryptographically signed with the user's key (`git commit -S` using GPG key `7BB5B44244E586B0`). Never pass `--no-gpg-sign`.
-3. **Branch Isolation:** Never merge directly into `main` without explicit user sign-off.
+Follow universal pre-commit audit, commit-approval, GPG signing, `Coppermind-Lenses:` trailer, and Tempered SemVer rules in `~/.gemini/GEMINI.md`.
