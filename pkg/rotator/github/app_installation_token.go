@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,7 +20,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const GitHubAppInstallationTokenRotatorID = "github-app-installation-token" // #nosec G101 -- identifier label, not credential material
+const (
+	GitHubAppInstallationTokenRotatorID = "github-app-installation-token" // #nosec G101 -- identifier label, not credential material
+)
 
 type AppInstallationTokenRotator struct{}
 
@@ -58,7 +59,7 @@ func (h *AppInstallationTokenRotator) Rotate(ctx context.Context, input rotator.
 		return rotator.RotationOutput{}, err
 	}
 
-	client := &http.Client{Timeout: input.Timeout}
+	client := rotator.NewHTTPClient(input.Timeout)
 	installationID := auth.installationID
 	if installationID == "" {
 		installationID, err = discoverInstallationID(ctx, client, jwtToken, input.Selector.SourceURL, input.Selector.Metadata)
@@ -144,7 +145,7 @@ func requestInstallationToken(ctx context.Context, client *http.Client, jwtToken
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
@@ -199,7 +200,7 @@ func discoverInstallationID(ctx context.Context, client *http.Client, jwtToken s
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxListResponseBytes)
 	if err != nil {
 		return "", err
 	}

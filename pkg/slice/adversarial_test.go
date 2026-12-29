@@ -2,6 +2,7 @@ package slice
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"sync"
 	"testing"
@@ -109,5 +110,49 @@ func TestAdversarial_LCK06_LargeAsyncSliceCallerZeroizeRace(t *testing.T) {
 	}
 	if !bytes.Equal(got, expected) {
 		t.Fatalf("CRITICAL (LCK-06): immediate caller zeroization corrupted async >16KB slice payload (got len=%d)", len(got))
+	}
+}
+
+type oversizedSliceReader struct {
+	remaining int64
+}
+
+func (r *oversizedSliceReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	for i := range p {
+		p[i] = 'S'
+	}
+	r.remaining -= int64(len(p))
+	return len(p), nil
+}
+
+func TestAdversarial_SliceReadBoundedRejectsOversized(t *testing.T) {
+	// Direct reader boundary check.
+	if _, err := readBounded(&oversizedSliceReader{remaining: MaxSliceBytes + 1}, MaxSliceBytes); !errors.Is(err, ErrSliceTooLarge) {
+		t.Fatalf("expected ErrSliceTooLarge from readBounded, got %v", err)
+	}
+}
+
+type failingSecretReader struct {
+	sent bool
+}
+
+func (f *failingSecretReader) Read(p []byte) (int, error) {
+	if !f.sent {
+		f.sent = true
+		return copy(p, "partial-secret-bytes"), nil
+	}
+	return 0, errors.New("mid-stream reset")
+}
+
+func TestAdversarial_ReadBoundedZeroizesOnPartialReadError(t *testing.T) {
+	data, err := readBounded(&failingSecretReader{}, 1024)
+	if err == nil || data != nil {
+		t.Fatalf("expected nil data and error on partial read failure, got data=%v err=%v", data, err)
 	}
 }

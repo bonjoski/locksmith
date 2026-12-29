@@ -30,7 +30,7 @@ func (s *linuxSlice) ReadAll() ([]byte, error) {
 	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(s.file)
+	return readBounded(s.file, MaxSliceBytes)
 }
 
 // Create creates an anonymous in-memory memory slice using memfd_create with hardware memory seals.

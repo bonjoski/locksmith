@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -87,14 +88,35 @@ func (h *AuthZeroizeHook) IsZeroized() bool {
 	return true
 }
 
-// ReadSlice reads all bytes from the provided file descriptor (e.g. FD 3).
+// MaxSliceBytes caps the maximum secret payload read from a slice descriptor (16 MiB).
+const MaxSliceBytes int64 = 16 * 1024 * 1024
+
+// ErrSliceTooLarge indicates a slice descriptor exceeded MaxSliceBytes.
+var ErrSliceTooLarge = errors.New("slice payload exceeds maximum allowed size")
+
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		if len(data) > 0 {
+			ExplicitBzero(data)
+		}
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		ExplicitBzero(data)
+		return nil, fmt.Errorf("%w (%d bytes)", ErrSliceTooLarge, limit)
+	}
+	return data, nil
+}
+
+// ReadSlice reads all bytes from the provided file descriptor (e.g. FD 3), bounded by MaxSliceBytes.
 func ReadSlice(fd uintptr) ([]byte, error) {
 	f := os.NewFile(fd, "locksmith_slice")
 	if f == nil {
 		return nil, fmt.Errorf("invalid file descriptor: %d", fd)
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	return readBounded(f, MaxSliceBytes)
 }
 
 // ConsumeSlice reads the secret from the designated file descriptor and returns

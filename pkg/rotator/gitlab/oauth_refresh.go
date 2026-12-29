@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,11 +68,9 @@ func (h *OAuthRefreshRotator) Rotate(ctx context.Context, input rotator.Rotation
 		"https://gitlab.com",
 	)
 
-	// Enforce HTTPS-only for GitLab OAuth calls (allow localhost/127.0.0.1 for testing)
-	if strings.HasPrefix(strings.ToLower(base), "http://") &&
-		!strings.Contains(strings.ToLower(base), "://localhost") &&
-		!strings.Contains(strings.ToLower(base), "://127.0.0.1") {
-		return rotator.RotationOutput{}, fmt.Errorf("plain HTTP not allowed for GitLab API - use HTTPS")
+	// Enforce HTTPS-only for GitLab OAuth calls (allow exact loopback hosts for testing)
+	if err := rotator.ValidateHTTPSOrLoopback(base); err != nil {
+		return rotator.RotationOutput{}, err
 	}
 
 	endpoint, err := resolveOAuthRefreshEndpoint(base)
@@ -91,7 +88,7 @@ func (h *OAuthRefreshRotator) Rotate(ctx context.Context, input rotator.Rotation
 		form.Set("client_secret", clientSecret)
 	}
 
-	client := &http.Client{Timeout: input.Timeout}
+	client := rotator.NewHTTPClient(input.Timeout)
 	// #nosec G704 - Endpoint is derived from trusted sources (SourceURL or GITLAB_BASE_URL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -107,7 +104,7 @@ func (h *OAuthRefreshRotator) Rotate(ctx context.Context, input rotator.Rotation
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}

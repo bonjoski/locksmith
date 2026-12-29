@@ -21,9 +21,37 @@ import (
 )
 
 const (
-	SignatureHeader = "-----BEGIN LOCKSMITH SIGNED COMMIT-----"
-	SignatureFooter = "-----END LOCKSMITH SIGNED COMMIT-----"
+	SignatureHeader          = "-----BEGIN LOCKSMITH SIGNED COMMIT-----"
+	SignatureFooter          = "-----END LOCKSMITH SIGNED COMMIT-----"
+	maxGitCommitPayloadBytes = 16 * 1024 * 1024 // 16 MiB
+	maxGitSigPayloadBytes    = 64 * 1024        // 64 KiB
 )
+
+func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("gitsign: %s is not a regular file", path)
+	}
+	if fi.Size() > limit {
+		return nil, fmt.Errorf("gitsign: file %s exceeded %d byte limit", path, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("gitsign: file %s exceeded %d byte limit", path, limit)
+	}
+	return data, nil
+}
 
 // CommitAttestation captures hardware-anchored / post-quantum provenance for a git commit.
 type CommitAttestation struct {
@@ -314,11 +342,11 @@ func handleGitVerify(sigFile, dataFile string, stderr io.Writer, pub *ecdsa.Publ
 	if sigFile == "" || dataFile == "" {
 		return 1, errors.New("gitsign: missing signature or data file for --verify")
 	}
-	sigBytes, err := os.ReadFile(filepath.Clean(sigFile))
+	sigBytes, err := readBoundedRegularFile(sigFile, maxGitSigPayloadBytes)
 	if err != nil {
 		return 1, fmt.Errorf("gitsign: read sig file failed: %w", err)
 	}
-	dataBytes, err := os.ReadFile(filepath.Clean(dataFile))
+	dataBytes, err := readBoundedRegularFile(dataFile, maxGitCommitPayloadBytes)
 	if err != nil {
 		return 1, fmt.Errorf("gitsign: read data file failed: %w", err)
 	}
@@ -335,9 +363,12 @@ func handleGitVerify(sigFile, dataFile string, stderr io.Writer, pub *ecdsa.Publ
 }
 
 func handleGitSign(stdin io.Reader, stdout, stderr io.Writer, statusFD int, priv *ecdsa.PrivateKey) (int, error) {
-	commitData, err := io.ReadAll(stdin)
+	commitData, err := io.ReadAll(io.LimitReader(stdin, maxGitCommitPayloadBytes+1))
 	if err != nil {
 		return 1, fmt.Errorf("gitsign: read stdin failed: %w", err)
+	}
+	if int64(len(commitData)) > maxGitCommitPayloadBytes {
+		return 1, fmt.Errorf("gitsign: commit payload exceeded %d byte limit", maxGitCommitPayloadBytes)
 	}
 
 	armored, att, err := SignCommitPayload(commitData, priv, "locksmith-enclave@local")

@@ -15,8 +15,10 @@ import (
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 )
 
-const PATSelfRotateRotatorID = "gitlab-pat-self-rotate"
-const patSelfRotatePath = "/api/v4/personal_access_tokens/self/rotate"
+const (
+	PATSelfRotateRotatorID = "gitlab-pat-self-rotate"
+	patSelfRotatePath      = "/api/v4/personal_access_tokens/self/rotate"
+)
 
 type PATSelfRotateRotator struct{}
 
@@ -59,11 +61,9 @@ func (h *PATSelfRotateRotator) Rotate(ctx context.Context, input rotator.Rotatio
 		"https://gitlab.com",
 	)
 
-	// Enforce HTTPS-only for GitLab API calls (allow localhost/127.0.0.1 for testing)
-	if strings.HasPrefix(strings.ToLower(base), "http://") &&
-		!strings.Contains(strings.ToLower(base), "://localhost") &&
-		!strings.Contains(strings.ToLower(base), "://127.0.0.1") {
-		return rotator.RotationOutput{}, fmt.Errorf("plain HTTP not allowed for GitLab API - use HTTPS")
+	// Enforce HTTPS-only for GitLab API calls (allow exact loopback hosts for testing)
+	if err := rotator.ValidateHTTPSOrLoopback(base); err != nil {
+		return rotator.RotationOutput{}, err
 	}
 
 	endpoint, err := resolveSelfRotateEndpoint(base)
@@ -71,7 +71,7 @@ func (h *PATSelfRotateRotator) Rotate(ctx context.Context, input rotator.Rotatio
 		return rotator.RotationOutput{}, err
 	}
 
-	client := &http.Client{Timeout: input.Timeout}
+	client := rotator.NewHTTPClient(input.Timeout)
 	req, err := buildPATSelfRotateRequest(ctx, endpoint, string(input.CurrentValue), input.Selector.Metadata, input.DesiredTTL)
 	if err != nil {
 		return rotator.RotationOutput{}, err
@@ -84,7 +84,7 @@ func (h *PATSelfRotateRotator) Rotate(ctx context.Context, input rotator.Rotatio
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}

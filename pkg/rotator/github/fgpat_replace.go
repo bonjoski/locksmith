@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -87,7 +86,7 @@ func fgpatReplacePayload(input rotator.RotationInput) ([]byte, error) {
 }
 
 func postFGPATReplace(ctx context.Context, timeout time.Duration, endpoint string, payload []byte) ([]byte, int, error) {
-	client := &http.Client{Timeout: timeout}
+	client := rotator.NewHTTPClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, err
@@ -101,7 +100,7 @@ func postFGPATReplace(ctx context.Context, timeout time.Duration, endpoint strin
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return nil, 0, err
 	}

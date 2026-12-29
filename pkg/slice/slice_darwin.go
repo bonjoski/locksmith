@@ -4,7 +4,6 @@ package slice
 
 import (
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -25,7 +24,7 @@ func (s *darwinSlice) Close() error {
 }
 
 func (s *darwinSlice) ReadAll() ([]byte, error) {
-	return io.ReadAll(s.reader)
+	return readBounded(s.reader, MaxSliceBytes)
 }
 
 // Create creates an anonymous unidirectional pipe on macOS Darwin.

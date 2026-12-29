@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -109,7 +108,7 @@ func oauthResetPayload(currentValue []byte) ([]byte, error) {
 }
 
 func doOAuthResetRequest(ctx context.Context, timeout time.Duration, endpoint string, clientID string, clientSecret string, payload []byte) ([]byte, int, error) {
-	client := &http.Client{Timeout: timeout}
+	client := rotator.NewHTTPClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, err
@@ -125,7 +124,7 @@ func doOAuthResetRequest(ctx context.Context, timeout time.Duration, endpoint st
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return nil, 0, err
 	}

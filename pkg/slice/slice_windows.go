@@ -4,7 +4,6 @@ package slice
 
 import (
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -25,7 +24,7 @@ func (s *windowsSlice) Close() error {
 }
 
 func (s *windowsSlice) ReadAll() ([]byte, error) {
-	return io.ReadAll(s.reader)
+	return readBounded(s.reader, MaxSliceBytes)
 }
 
 // Create creates an anonymous pipe on Windows.

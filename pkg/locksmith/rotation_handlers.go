@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -15,7 +14,9 @@ import (
 	gitlabrotator "github.com/bonjoski/locksmith/v2/pkg/rotator/gitlab"
 )
 
-const defaultURLRotatorID = "url-json"
+const (
+	defaultURLRotatorID = "url-json"
+)
 
 func registerDefaultRotationHandlers(l *Locksmith) {
 	if l == nil || l.Rotators == nil {
@@ -44,7 +45,7 @@ func (h *urlJSONRotator) Rotate(ctx context.Context, input rotator.RotationInput
 		return rotator.RotationOutput{}, fmt.Errorf("source_url is required for url-json rotator")
 	}
 
-	client := &http.Client{Timeout: input.Timeout}
+	client := rotator.NewHTTPClient(input.Timeout)
 	payloadBytes, err := json.Marshal(map[string]string{
 		"key":               input.Key,
 		"action":            "rotate",
@@ -71,7 +72,7 @@ func (h *urlJSONRotator) Rotate(ctx context.Context, input rotator.RotationInput
 		return rotator.RotationOutput{}, fmt.Errorf("rotator returned status %d", resp.StatusCode)
 	}
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}

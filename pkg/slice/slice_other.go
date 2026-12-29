@@ -4,7 +4,6 @@ package slice
 
 import (
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -25,7 +24,7 @@ func (s *otherSlice) Close() error {
 }
 
 func (s *otherSlice) ReadAll() ([]byte, error) {
-	return io.ReadAll(s.reader)
+	return readBounded(s.reader, MaxSliceBytes)
 }
 
 // Create creates an anonymous pipe on POSIX platforms.
@@ -53,10 +52,23 @@ func Create(secret []byte) (Slice, error) {
 			return nil, fmt.Errorf("failed closing write pipe: %w", err)
 		}
 	} else {
-		go func() {
-			defer w.Close()
-			_, _ = w.Write(secret)
-		}()
+		buf := make([]byte, len(secret))
+		copy(buf, secret)
+		go func(owned []byte) {
+			defer ExplicitBzero(owned)
+			defer func() {
+				if closeErr := w.Close(); closeErr != nil {
+					return
+				}
+			}()
+			for total := 0; total < len(owned); {
+				n, writeErr := w.Write(owned[total:])
+				if writeErr != nil {
+					return
+				}
+				total += n
+			}
+		}(buf)
 	}
 
 	return &otherSlice{reader: r}, nil
