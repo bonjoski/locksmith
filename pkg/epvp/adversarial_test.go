@@ -209,8 +209,14 @@ func testPolicyDepthAndControlChars(t *testing.T) {
 	if _, _, err := LoadFromEnvValue(deep, true); err == nil {
 		t.Fatalf("expected deeply nested JSON rejected")
 	}
-	if !hasControlChars("bad\u009b[31m") || !hasControlChars("bad\u202eoverride") {
-		t.Fatalf("hasControlChars must reject C1 and bidi override runes")
+	if _, _, err := LoadFromEnvValue(`{"biometric_required":true,"max_lease_duration_minutes":15,"disallowed_secret_prefixes":["bad\u009b[31m"]}`, true); err == nil {
+		t.Fatalf("C1 control characters must fail closed")
+	}
+	if _, _, err := LoadFromEnvValue(`{"biometric_required":true,"max_lease_duration_minutes":15,"disallowed_secret_prefixes":["bad\u202eoverride"]}`, true); err == nil {
+		t.Fatalf("bidi override runes must fail closed")
+	}
+	if _, _, err := LoadFromEnvValue(`{"biometric_required":true,"max_lease_duration_minutes":15,"disallowed_secret_prefixes":["bad\u200bcf"]}`, true); err == nil {
+		t.Fatalf("Unicode Cf zero-width runes must fail closed")
 	}
 }
 

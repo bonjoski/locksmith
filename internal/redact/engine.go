@@ -181,6 +181,9 @@ func (e *Engine) applyPatternRedaction(output string, tm *TokenMap) string {
 			if isNonSecretAssignmentValue(candidate) {
 				continue
 			}
+			if p.MinLen > 0 && len(candidate) < p.MinLen {
+				continue
+			}
 			if p.Entropy > 0 && !IsHighEntropy(candidate, p.MinLen, p.Entropy) {
 				continue
 			}
@@ -254,7 +257,7 @@ func (e *Engine) Restore(text string, tm *TokenMap) string {
 func checkPatternLeakage(s string, p SecretPattern) error {
 	if len(p.Regex.SubexpNames()) > 1 {
 		for _, m := range p.Regex.FindAllStringSubmatch(s, -1) {
-			if len(m) > 1 && len(m[1]) > 0 && !isNonSecretAssignmentValue(m[1]) {
+			if len(m) > 1 && len(m[1]) > 0 && !isNonSecretAssignmentValue(m[1]) && (p.MinLen <= 0 || len(m[1]) >= p.MinLen) {
 				return fmt.Errorf("%w: unshielded credential in %s", ErrSecretLeakageDetected, p.Name)
 			}
 		}

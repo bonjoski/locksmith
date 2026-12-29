@@ -33,12 +33,19 @@ func TestOpenConfinedParentDir_RejectsNonDirAndSymlinkAncestors(t *testing.T) {
 
 	if runtime.GOOS == "darwin" {
 		for _, sysRoot := range []string{"/var", "/tmp", "/etc"} {
-			if !isAllowedSystemRootSymlink(sysRoot) {
-				t.Errorf("expected Darwin system root symlink %s to be allowed", sysRoot)
+			root, err := OpenConfinedParentDir(sysRoot, 0o700, false)
+			if err != nil {
+				t.Errorf("expected Darwin system root symlink %s to be allowed: %v", sysRoot, err)
+				continue
 			}
+			_ = root.Close()
 		}
-		if isAllowedSystemRootSymlink("/Users") {
-			t.Error("did not expect /Users to be treated as system root symlink")
+		// Non-system root symlink outside /var, /tmp, /etc must still fail closed.
+		nonSysLink := filepath.Join(tmpDir, "non_sys_link")
+		if err := os.Symlink("/Users", nonSysLink); err == nil {
+			if _, err := OpenConfinedParentDir(nonSysLink, 0o700, false); err == nil {
+				t.Error("expected non-system symlink to /Users to fail closed")
+			}
 		}
 	}
 }
@@ -54,6 +61,15 @@ func TestOpenConfinedRegularRead_RejectsDirAndMissing(t *testing.T) {
 	filePath := filepath.Join(tmpDir, "ok.bin")
 	if err := os.WriteFile(filePath, []byte("ok"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		symFile := filepath.Join(tmpDir, "sym.bin")
+		if err := os.Symlink(filePath, symFile); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if _, _, _, err := OpenConfinedRegularRead(symFile); err == nil {
+			t.Fatal("expected symlink file to be rejected")
+		}
 	}
 	root, f, clean, err := OpenConfinedRegularRead(filePath)
 	if err != nil {

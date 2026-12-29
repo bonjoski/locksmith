@@ -1,35 +1,15 @@
 package redact
 
 import (
-	"math"
 	"unicode"
+
+	kitredact "github.com/bonjoski/kit/redact"
 )
 
 // ShannonEntropy calculates the Shannon entropy of a string in bits per character.
 // Strings with high randomness (like cryptographic keys and tokens) typically score > 4.2.
 func ShannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0.0
-	}
-
-	freq := make(map[rune]float64)
-	runeCount := 0
-	for _, c := range s {
-		freq[c]++
-		runeCount++
-	}
-	if runeCount == 0 {
-		return 0.0
-	}
-
-	length := float64(runeCount)
-	var entropy float64
-	for _, count := range freq {
-		p := count / length
-		entropy -= p * math.Log2(p)
-	}
-
-	return entropy
+	return kitredact.ShannonEntropy(s)
 }
 
 // IsHighEntropy returns true if the candidate token exceeds the minimum entropy threshold
@@ -64,28 +44,11 @@ func IsHighEntropy(s string, minLen int, threshold float64) bool {
 		if !hasSecretCharacterDiversity(window) {
 			continue
 		}
-		if shannonEntropyRunes(window) >= winThreshold {
+		if kitredact.ShannonEntropy(string(window)) >= winThreshold {
 			return true
 		}
 	}
 	return false
-}
-
-func shannonEntropyRunes(runes []rune) float64 {
-	if len(runes) == 0 {
-		return 0.0
-	}
-	freq := make(map[rune]int, len(runes))
-	for _, r := range runes {
-		freq[r]++
-	}
-	length := float64(len(runes))
-	var entropy float64
-	for _, count := range freq {
-		p := float64(count) / length
-		entropy -= p * math.Log2(p)
-	}
-	return entropy
 }
 
 // hasSecretCharacterDiversity ensures sliding windows only flag strings with mixed

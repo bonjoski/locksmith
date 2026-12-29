@@ -2,4 +2,7 @@
 
 package fsconfine
 
-const nonBlockOpenFlag = 0
+const (
+	nonBlockOpenFlag = 0
+	noFollowOpenFlag = 0
+)

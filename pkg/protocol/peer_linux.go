@@ -4,48 +4,10 @@ package protocol
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
-
-func getSocketPeerCred(conn net.Conn) (pid int, uid uint32, gid uint32, err error) {
-	uconn, ok := conn.(*net.UnixConn)
-	if !ok {
-		return 0, 0, 0, fmt.Errorf("peer: connection is not a unix socket")
-	}
-
-	rawConn, err := uconn.SyscallConn()
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("peer: failed to get raw connection: %w", err)
-	}
-
-	var ucred *unix.Ucred
-	var sysErr error
-
-	err = rawConn.Control(func(fd uintptr) {
-		ucred, sysErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-	})
-
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	if sysErr != nil {
-		return 0, 0, 0, fmt.Errorf("peer: getsockopt SO_PEERCRED failed: %w", sysErr)
-	}
-	if ucred == nil || ucred.Pid <= 0 {
-		return 0, 0, 0, fmt.Errorf("peer: invalid SO_PEERCRED pid")
-	}
-	expectedUID := uint32(os.Getuid())
-	if ucred.Uid != expectedUID {
-		return 0, 0, 0, fmt.Errorf("peer: unauthorized peer uid %d (expected %d)", ucred.Uid, expectedUID)
-	}
-
-	return int(ucred.Pid), ucred.Uid, ucred.Gid, nil
-}
 
 // GetProcessStartTime extracts field 22 (starttime) from /proc/<pid>/stat.
 func GetProcessStartTime(pid int) (int64, error) {

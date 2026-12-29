@@ -2,8 +2,9 @@ package locksmith
 
 import (
 	"runtime"
-	"runtime/debug"
 	"strings"
+
+	kitbuildinfo "github.com/bonjoski/kit/buildinfo"
 )
 
 const Version = "3.7.0"
@@ -30,27 +31,27 @@ func GetVersionInfo(overrideVersion string) VersionInfo {
 	if ver == "" {
 		ver = Version
 	}
-	commit := Commit
-	buildDate := BuildDate
-
-	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
-		for _, s := range bi.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				if (commit == "" || commit == "unknown") && s.Value != "" {
-					commit = s.Value
-				}
-			case "vcs.time":
-				if (buildDate == "" || buildDate == "unknown") && s.Value != "" {
-					buildDate = s.Value
-				}
-			}
-		}
+	c := Commit
+	if c == "unknown" {
+		c = ""
+	}
+	d := BuildDate
+	if d == "unknown" {
+		d = ""
+	}
+	info := kitbuildinfo.Resolve("locksmith", ver, c, d)
+	commit := info.Commit
+	if commit == "" || commit == "none" {
+		commit = "unknown"
+	}
+	buildDate := info.Date
+	if buildDate == "" {
+		buildDate = "unknown"
 	}
 
 	sigInfo := InspectExecutableSignature("")
 	return VersionInfo{
-		Version:    ver,
+		Version:    info.Version,
 		Commit:     commit,
 		BuildDate:  buildDate,
 		GoVersion:  runtime.Version(),

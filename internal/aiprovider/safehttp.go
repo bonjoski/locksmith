@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	kitsafehttp "github.com/bonjoski/kit/safehttp"
 )
 
 const (
@@ -27,34 +29,6 @@ var (
 	ErrInvalidModelName    = errors.New("aiprovider: invalid model identifier")
 
 	validModelNameRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-
-	blockedIPPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"), // CGNAT / Tailscale / Alibaba Cloud IMDS
-		netip.MustParsePrefix("127.0.0.0/8"),
-		netip.MustParsePrefix("169.254.0.0/16"), // Link-local / AWS, GCP, Azure IMDS
-		netip.MustParsePrefix("172.16.0.0/12"),
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("198.51.100.0/24"),
-		netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("224.0.0.0/4"),
-		netip.MustParsePrefix("240.0.0.0/4"),
-		netip.MustParsePrefix("::/128"),
-		netip.MustParsePrefix("::1/128"),
-		netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 (wraps IPv4 IMDS)
-		netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use
-		netip.MustParsePrefix("100::/64"),       // Discard-only
-		netip.MustParsePrefix("2001::/32"),      // Teredo
-		netip.MustParsePrefix("2001:db8::/32"),  // Documentation
-		netip.MustParsePrefix("2002::/16"),      // 6to4
-		netip.MustParsePrefix("fc00::/7"),       // Unique local (includes AWS IPv6 IMDS fd00:ec2::254)
-		netip.MustParsePrefix("fe80::/10"),      // IPv6 link-local
-		netip.MustParsePrefix("ff00::/8"),       // IPv6 multicast
-	}
 )
 
 // ValidateModelName ensures a model identifier contains only safe characters before URL construction.
@@ -74,54 +48,21 @@ func isLiteralLoopbackHost(host string) bool {
 		return true
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.Unmap().IsLoopback()
+		return kitsafehttp.IsLoopbackAddr(ip)
 	}
 	return false
 }
 
-func checkIPv6Restricted(addr netip.Addr, allowLoopback bool) (handled bool, err error) {
-	if !addr.Is6() || addr.Is4In6() {
-		return false, nil
-	}
-	for _, pfx := range blockedIPPrefixes {
-		if pfx.Addr().Is6() && pfx.Contains(addr) {
-			if allowLoopback && addr.IsLoopback() {
-				return true, nil
-			}
-			return true, fmt.Errorf("%w: %s in restricted range %s", ErrUnsafeUpstreamIP, addr, pfx)
-		}
-	}
-	return false, nil
-}
-
-func isNonPublicAddress(addr netip.Addr) bool {
-	return !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsMulticast() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified()
-}
-
-// CheckSafeIP validates that an IP address is safe to dial.
+// CheckSafeIP validates that an IP address is safe to dial via github.com/bonjoski/kit/safehttp.
 func CheckSafeIP(addr netip.Addr, allowLoopback bool) error {
 	if !addr.IsValid() {
 		return fmt.Errorf("%w: invalid IP", ErrUnsafeUpstreamIP)
 	}
-	if handled, err := checkIPv6Restricted(addr, allowLoopback); handled {
-		return err
+	if allowLoopback && kitsafehttp.IsLoopbackAddr(addr) {
+		return nil
 	}
-
-	unmapped := addr.Unmap()
-	if unmapped.IsLoopback() {
-		if allowLoopback {
-			return nil
-		}
-		return fmt.Errorf("%w: loopback address %s not permitted", ErrUnsafeUpstreamIP, unmapped)
-	}
-	if isNonPublicAddress(unmapped) {
-		return fmt.Errorf("%w: non-public address %s", ErrUnsafeUpstreamIP, unmapped)
-	}
-	for _, pfx := range blockedIPPrefixes {
-		if pfx.Contains(unmapped) {
-			return fmt.Errorf("%w: %s in restricted range %s", ErrUnsafeUpstreamIP, unmapped, pfx)
-		}
+	if kitsafehttp.IsBlockedAddr(addr) {
+		return fmt.Errorf("%w: %s blocked by safehttp policy", ErrUnsafeUpstreamIP, addr)
 	}
 	return nil
 }
@@ -221,14 +162,11 @@ func ReadBoundedBody(r io.Reader, limit int64) ([]byte, error) {
 	if limit <= 0 {
 		limit = MaxUpstreamResponseBytes
 	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
+	data, err := kitsafehttp.ReadBounded(r, limit)
+	if errors.Is(err, kitsafehttp.ErrBodyTooLarge) {
 		return nil, ErrResponseTooLarge
 	}
-	return data, nil
+	return data, err
 }
 
 // sanitizeTransportError strips raw *url.Error URLs so upstream URLs and query strings never leak in errors.

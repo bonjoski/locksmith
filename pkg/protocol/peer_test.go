@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,5 +79,17 @@ func TestAdversarial_HashFileRejectsSymlinksAndAncestorSymlinks(t *testing.T) {
 		if _, err := fn(filepath.Join(symDir, "bin")); err == nil {
 			t.Fatalf("FAIL-OPEN: expected symlinked parent directory %q to be rejected", symDir)
 		}
+	}
+}
+
+func TestGetSocketPeerCred_RejectsNonUnixConn(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("unix peercred test")
+	}
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	if _, _, _, err := getSocketPeerCred(c1); err == nil {
+		t.Fatal("expected non-unix net.Conn to fail closed")
 	}
 }

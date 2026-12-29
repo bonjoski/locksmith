@@ -3,6 +3,8 @@ module github.com/bonjoski/locksmith/v2
 go 1.27.5
 
 require (
+	github.com/bonjoski/kit v0.1.2
+	github.com/bonjoski/kit/uds v0.1.0
 	github.com/danieljoos/wincred v1.2.3
 	github.com/julian-bruyers/winhello-go v1.1.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0

@@ -7,8 +7,9 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
-	"runtime"
 	"sync"
+
+	kitredact "github.com/bonjoski/kit/redact"
 )
 
 // TokenMap holds the bi-directional mapping between scrubbed placeholder references
@@ -150,16 +151,10 @@ func (tm *TokenMap) Zeroize() {
 	defer tm.mu.Unlock()
 
 	for k, buf := range tm.refToSecret {
-		for i := range buf {
-			buf[i] = 0
-		}
-		runtime.KeepAlive(buf)
+		kitredact.ZeroBytes(buf)
 		delete(tm.refToSecret, k)
 	}
-	for i := range tm.hmacKey {
-		tm.hmacKey[i] = 0
-	}
-	runtime.KeepAlive(&tm.hmacKey)
+	kitredact.ZeroBytes(tm.hmacKey[:])
 
 	clear(tm.digestToRef)
 	clear(tm.namedSecrets)

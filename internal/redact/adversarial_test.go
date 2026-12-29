@@ -139,3 +139,68 @@ func TestAdversarial_NilTokenMapFailsClosed(t *testing.T) {
 		t.Fatal("expected RedactWithTokenMap(nil) to fail closed")
 	}
 }
+
+// TestAdversarial_DatabaseURIDelimiterPasswords verifies DB URI passwords containing
+// comma, semicolon, or bracket delimiters are captured by both Redact and FailClosedWireGuard.
+func TestAdversarial_DatabaseURIDelimiterPasswords(t *testing.T) {
+	engine := NewEngine(DefaultConfig())
+	samples := []string{
+		"postgres" + "://admin:" + "pass,word@db.internal:5432/app",
+		"mysql" + "://svc:" + "my;pass12@db.internal:3306/app",
+		"redis" + "://user:" + "pa)ss123@cache.internal:6379/0",
+		"amqp" + "://mq:" + "pa]ss}123@mq.internal:5672/vhost",
+		"postgres" + "://admin:" + "aB3,cD4,eF5,gH6,iJ7@db.internal/app",
+	}
+	for _, sample := range samples {
+		redacted, tm, err := engine.Redact(sample)
+		if err != nil {
+			t.Fatalf("Redact(%q) failed: %v", sample, err)
+		}
+		if strings.Contains(redacted, "@") && !strings.Contains(redacted, "[SECRET_REF_") {
+			tm.Zeroize()
+			t.Fatalf("delimiter DB password leaked in Redact(%q): %s", sample, redacted)
+		}
+		if err := engine.FailClosedWireGuard([]byte(sample)); !errors.Is(err, ErrSecretLeakageDetected) {
+			tm.Zeroize()
+			t.Fatalf("delimiter DB password bypassed FailClosedWireGuard(%q): err=%v", sample, err)
+		}
+		if err := engine.FailClosedWireGuard([]byte(redacted)); err != nil {
+			tm.Zeroize()
+			t.Fatalf("FailClosedWireGuard rejected redacted DB URI(%q): %v", redacted, err)
+		}
+		tm.Zeroize()
+	}
+}
+
+// TestAdversarial_UnquotedKeyAssignmentDelimiterBypass verifies unquoted assignments
+// preceded by placeholders or separated by comma/semicolon delimiters cannot evade redaction.
+func TestAdversarial_UnquotedKeyAssignmentDelimiterBypass(t *testing.T) {
+	engine := NewEngine(DefaultConfig())
+	samples := []struct {
+		input  string
+		secret string
+	}{
+		{"api_key=[SECRET_REF_0123456789abcdef],password=hunter22", "hunter22"},
+		{"token=${API_TOKEN},password=myDbPass123", "myDbPass123"},
+		{"token=[REDACTED_SECRET];password=secret123", "secret123"},
+	}
+	for _, tc := range samples {
+		redacted, tm, err := engine.Redact(tc.input)
+		if err != nil {
+			t.Fatalf("Redact(%q) failed: %v", tc.input, err)
+		}
+		if strings.Contains(redacted, tc.secret) {
+			tm.Zeroize()
+			t.Fatalf("unquoted delimiter secret %q leaked in %q -> %q", tc.secret, tc.input, redacted)
+		}
+		if err := engine.FailClosedWireGuard([]byte(tc.input)); !errors.Is(err, ErrSecretLeakageDetected) {
+			tm.Zeroize()
+			t.Fatalf("FailClosedWireGuard missed %q in %q (err=%v)", tc.secret, tc.input, err)
+		}
+		if err := engine.FailClosedWireGuard([]byte(redacted)); err != nil {
+			tm.Zeroize()
+			t.Fatalf("FailClosedWireGuard rejected redacted output %q: %v", redacted, err)
+		}
+		tm.Zeroize()
+	}
+}
