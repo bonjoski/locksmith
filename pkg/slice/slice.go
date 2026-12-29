@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,14 +49,20 @@ func Zeroize(b []byte) {
 // AuthZeroizeHook provides an active memory zeroization mechanism that
 // wipes credential slices from memory once an authentication handshake completes.
 type AuthZeroizeHook struct {
-	mu   sync.RWMutex
-	data []byte
-	once sync.Once
+	mu       sync.RWMutex
+	data     []byte
+	once     sync.Once
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
 // NewAuthZeroizeHook wraps credential bytes with an active zeroization hook.
 func NewAuthZeroizeHook(data []byte) *AuthZeroizeHook {
-	return &AuthZeroizeHook{data: data}
+	return &AuthZeroizeHook{
+		data:   data,
+		stopCh: make(chan struct{}),
+	}
 }
 
 // HandshakeComplete triggers immediate active memory zeroization of the credential slice.
@@ -63,11 +70,28 @@ func (h *AuthZeroizeHook) HandshakeComplete() {
 	if h == nil {
 		return
 	}
+	defer func() {
+		h.stopOnce.Do(func() {
+			if h.stopCh != nil {
+				close(h.stopCh)
+			}
+		})
+	}()
 	h.once.Do(func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		ExplicitBzero(h.data)
 	})
+}
+
+// Cancel stops any background handshake waiter, immediately zeroizes the credential slice,
+// and waits for the waiter goroutine to exit.
+func (h *AuthZeroizeHook) Cancel() {
+	if h == nil {
+		return
+	}
+	h.HandshakeComplete()
+	h.wg.Wait()
 }
 
 // IsZeroized reports whether all bytes in the credential slice are zero.
@@ -131,13 +155,43 @@ func ConsumeSlice(fd uintptr) ([]byte, *AuthZeroizeHook, error) {
 	return data, hook, nil
 }
 
+// ZeroizeOnHandshakeContext listens on handshakeDone and immediately zeroizes
+// the credential slice in place (without synchronizing caller reads) when handshakeDone
+// closes, ctx is cancelled, or hook.Cancel()/hook.HandshakeComplete() is called.
+// Passing a nil or already-cancelled ctx zeroizes synchronously before returning.
+// If ctx is non-cancellable and handshakeDone may never close, callers must defer hook.Cancel().
+func ZeroizeOnHandshakeContext(ctx context.Context, data []byte, handshakeDone <-chan struct{}) *AuthZeroizeHook {
+	hook := NewAuthZeroizeHook(data)
+	if ctx == nil || ctx.Err() != nil {
+		hook.HandshakeComplete()
+		return hook
+	}
+	hook.wg.Add(1)
+	go func() {
+		defer hook.wg.Done()
+		select {
+		case <-handshakeDone:
+			hook.HandshakeComplete()
+		case <-ctx.Done():
+			hook.HandshakeComplete()
+		case <-hook.stopCh:
+		}
+	}()
+	return hook
+}
+
 // ZeroizeOnHandshake listens on the handshakeDone channel and immediately zeroizes
-// the credential slice when the handshake completes.
+// the credential slice when the handshake completes or hook.Cancel()/hook.HandshakeComplete() is called.
 func ZeroizeOnHandshake(data []byte, handshakeDone <-chan struct{}) *AuthZeroizeHook {
 	hook := NewAuthZeroizeHook(data)
+	hook.wg.Add(1)
 	go func() {
-		<-handshakeDone
-		hook.HandshakeComplete()
+		defer hook.wg.Done()
+		select {
+		case <-handshakeDone:
+			hook.HandshakeComplete()
+		case <-hook.stopCh:
+		}
 	}()
 	return hook
 }

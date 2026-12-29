@@ -2,9 +2,12 @@ package slice
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -158,6 +161,109 @@ func TestPipeEOFOnceRead(t *testing.T) {
 	}
 	if err != io.EOF {
 		t.Errorf("Expected EOF on subsequent read, got %v", err)
+	}
+}
+
+func TestZeroizeOnHandshakeContext_CancelAndNoLeak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 1. Context cancellation unblocks waiter and zeroizes even when handshakeDone never closes.
+		neverClosed := make(chan struct{})
+		secret1 := []byte("ephemeral-context-secret-1")
+		ctx, cancel := context.WithCancel(context.Background())
+		hook1 := ZeroizeOnHandshakeContext(ctx, secret1, neverClosed)
+		if hook1.IsZeroized() {
+			t.Fatal("secret1 zeroized before cancel")
+		}
+		cancel()
+		synctest.Wait()
+		if !hook1.IsZeroized() {
+			t.Fatal("expected secret1 to be zeroized after context cancel")
+		}
+
+		// 2. Legacy ZeroizeOnHandshake + hook.Cancel() unblocks waiter and zeroizes without leaking.
+		secret2 := []byte("ephemeral-cancel-secret-2")
+		hook2 := ZeroizeOnHandshake(secret2, neverClosed)
+		if hook2.IsZeroized() {
+			t.Fatal("secret2 zeroized before Cancel")
+		}
+		hook2.Cancel()
+		if !hook2.IsZeroized() {
+			t.Fatal("expected secret2 to be zeroized after Cancel")
+		}
+
+		// 3. Pre-cancelled context zeroizes synchronously before return (no synctest.Wait).
+		secret3 := []byte("already-cancelled-secret-3")
+		preCtx, preCancel := context.WithCancel(context.Background())
+		preCancel()
+		hook3 := ZeroizeOnHandshakeContext(preCtx, secret3, neverClosed)
+		if !hook3.IsZeroized() {
+			t.Fatal("expected secret3 to be zeroized synchronously for pre-cancelled ctx")
+		}
+
+		// 4. Nil context zeroizes synchronously (fail-closed).
+		secret4 := []byte("nil-context-secret-4")
+		//nolint:staticcheck // intentional nil context test
+		hook4 := ZeroizeOnHandshakeContext(nil, secret4, neverClosed)
+		if !hook4.IsZeroized() {
+			t.Fatal("expected secret4 to be zeroized synchronously for nil ctx")
+		}
+
+		// 5. Nil handshakeDone unblocks via Cancel() and via ctx cancellation.
+		secret5 := []byte("nil-chan-cancel-secret-5")
+		hook5 := ZeroizeOnHandshakeContext(context.Background(), secret5, nil)
+		hook5.Cancel()
+		if !hook5.IsZeroized() {
+			t.Fatal("expected secret5 to be zeroized via Cancel with nil handshakeDone")
+		}
+
+		secret6 := []byte("nil-chan-ctx-secret-6")
+		ctx6, cancel6 := context.WithCancel(context.Background())
+		hook6 := ZeroizeOnHandshakeContext(ctx6, secret6, nil)
+		cancel6()
+		synctest.Wait()
+		if !hook6.IsZeroized() {
+			t.Fatal("expected secret6 to be zeroized via ctx cancel with nil handshakeDone")
+		}
+
+		// 6. Normal close(handshakeDone) completes and exits cleanly before ctx cancel.
+		doneCh := make(chan struct{})
+		secret7 := []byte("normal-done-secret-7")
+		ctx7, cancel7 := context.WithCancel(context.Background())
+		defer cancel7()
+		hook7 := ZeroizeOnHandshakeContext(ctx7, secret7, doneCh)
+		close(doneCh)
+		synctest.Wait()
+		if !hook7.IsZeroized() {
+			t.Fatal("expected secret7 to be zeroized after handshakeDone closed")
+		}
+	})
+}
+
+func TestAuthZeroizeHook_ConcurrentCancelAndHandshake(t *testing.T) {
+	// Zero-value struct with nil stopCh must not panic.
+	zeroHook := &AuthZeroizeHook{data: []byte("zero-val")}
+	zeroHook.HandshakeComplete()
+	zeroHook.Cancel()
+	if !zeroHook.IsZeroized() {
+		t.Fatal("expected zero-value hook to be zeroized")
+	}
+
+	secret := []byte("concurrent-race-secret")
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	hook := ZeroizeOnHandshakeContext(ctx, secret, done)
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() { defer wg.Done(); hook.HandshakeComplete() }()
+	go func() { defer wg.Done(); hook.Cancel() }()
+	go func() { defer wg.Done(); cancel() }()
+	go func() { defer wg.Done(); _ = hook.IsZeroized() }()
+	close(done)
+	wg.Wait()
+
+	if !hook.IsZeroized() {
+		t.Fatal("expected secret zeroized after concurrent operations")
 	}
 }
 
