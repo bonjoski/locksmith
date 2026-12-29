@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- feat(epvp): enforce BONJOSKI_POLICY_LOCKSMITH fail-closed across CLI, vault, CA, daemon, and MCP
+- fix(agent): resolve errcheck lint findings and Windows socket/test compatibility (#159)
 - chore(coppermind): enable opt-in require_test_proof gate
 - chore(ci): sync bonjoski/.github pins (242ec0c) (#151)
 - feat(agent): upgrade x/crypto to v0.62.0 and add opt-in ssh-mldsa44-ed25519 support (v3.6.7)
-- fix(protocol,audit): confine peer hashing and audit file ops via os.OpenRoot (v3.6.6)
-- chore(release): v3.6.5 — harden audit log confinement and peer binary hashing
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

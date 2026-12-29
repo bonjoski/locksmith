@@ -1,4 +1,4 @@
-# Locksmith (v3.6.7)
+# Locksmith (v3.7.0)
 
 > Hardware biometric secrets vault, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server for AI agents backed by Touch ID, Windows Hello, and TPM2.
 
@@ -10,7 +10,7 @@
 - Multi-Agent Biometric Amortization: Bounded 300s session leases with burst limits prevent Touch ID storms across parallel subagents; inspect lease TTL non-interactively via `locksmith step-up --status` or `locksmith daemon status`.
 - 3-Tier Safety Badges & `UB-CLI-v2`: Commands distinguish `[Agent-Safe: Opaque]`, `[Plugin: Raw-Stdout]`, and `[Human-Interactive]`; persistent `--json`, `-q/--quiet`, `--why`, and `--non-interactive` flags emit structured errors.
 
-## CLI Reference (Grouped — v3.6.7)
+## CLI Reference (Grouped — v3.7.0)
 
 ### 1. Core Secrets
 - `locksmith add <key> <secret>`: [Human-Interactive] Store a secret in the biometric vault.
