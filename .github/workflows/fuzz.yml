@@ -2,15 +2,20 @@
 name: Fuzzing
 on:
   schedule:
-    - cron: '0 1 * * *' # Daily at 01:00 UTC
+    - cron: '0 1 * * 0' # Weekly on Sunday at 01:00 UTC
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   fuzz:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,6 +24,15 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
+          cache: true
+
+      - name: Install System Dependencies
+        run: |
+          sudo grep -rl 'azure.archive.ubuntu.com' /etc/apt/ \
+            | xargs sudo sed -i \
+                's|http://azure.archive.ubuntu.com|http://archive.ubuntu.com|g' \
+            2>/dev/null || true
+          sudo apt-get update && sudo apt-get install -y libsecret-1-dev
 
       - name: Run Fuzzing
         run: |

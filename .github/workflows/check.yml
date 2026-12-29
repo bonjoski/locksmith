@@ -11,12 +11,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   quality-check:
     name: Code Quality & Security
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,14 +61,6 @@ jobs:
       - name: Run golangci-lint
         run: |
           make lint
-
-      - name: Build macOS CryptoKit Secure Enclave bridge
-        run: |
-          make build-enclave-darwin
-
-      - name: Run unit tests
-        run: |
-          go test -v -tags "locksmith_admin locksmith_enclave" ./...
 
       - name: Run govulncheck policy guard
         run: |

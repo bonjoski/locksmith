@@ -3,7 +3,9 @@ name: CodeQL Security Analysis
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.memory/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', '.memory/**']
   schedule:
     - cron: '0 0 * * 0'  # Weekly on Sundays at midnight UTC
   workflow_dispatch:
@@ -12,10 +14,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   analyze:
     name: CodeQL Analysis
     runs-on: macos-latest  # Required for CGO + macOS frameworks
+    timeout-minutes: 30
 
     permissions:
       security-events: write  # Required to upload SARIF results
