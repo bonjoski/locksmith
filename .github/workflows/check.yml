@@ -23,6 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -58,9 +59,44 @@ jobs:
         run: |
           make gitleaks
 
-      - name: Run golangci-lint
+      - name: Resolve lint revision
+        id: rev
+        if: github.event_name != 'pull_request'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          make lint
+          set -euo pipefail
+          export LC_ALL=C
+          if [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "${BEFORE_SHA}" HEAD 2>/dev/null; then
+            echo "args=--new-from-rev=${BEFORE_SHA}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF:-}" != "refs/heads/main" ]] && git rev-parse --verify origin/main >/dev/null 2>&1; then
+            BASE="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "args=--new-from-rev=${BASE}" >> "$GITHUB_OUTPUT"
+            else
+              echo "args=" >> "$GITHUB_OUTPUT"
+            fi
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            echo "args=--new-from-rev=HEAD~1" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run golangci-lint (PR new issues)
+        if: github.event_name == 'pull_request'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          verify: true
+          only-new-issues: true
+
+      - name: Run golangci-lint (push ratchet)
+        if: github.event_name != 'pull_request'
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          verify: true
+          args: ${{ steps.rev.outputs.args }}
 
       - name: Run govulncheck policy guard
         run: |

@@ -83,7 +83,7 @@ func base64URLDecode(s string) ([]byte, error) {
 // ComputeKeyID generates a deterministic SHA-512 thumbprint for an ECDSA public key.
 func ComputeKeyID(pub *ecdsa.PublicKey) string {
 	h := sha512.New()
-	h.Write(elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y))
+	h.Write(elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y)) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	return fmt.Sprintf("locksmith-se-%x", h.Sum(nil)[:8])
 }
 
@@ -522,8 +522,8 @@ func (a *SessionAmortizer) DeriveSubagentKey(subagentID string) (*ecdsa.PrivateK
 
 	priv := new(ecdsa.PrivateKey)
 	priv.Curve = curve
-	priv.D = d
-	priv.X, priv.Y = curve.ScalarBaseMult(d.Bytes())
+	priv.D = d                                           //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
+	priv.X, priv.Y = curve.ScalarBaseMult(d.Bytes())     //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 
 	return priv, nil
 }

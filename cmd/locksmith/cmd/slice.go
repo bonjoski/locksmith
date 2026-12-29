@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +23,9 @@ residing exclusively in memory, leaving zero plaintext footprint in process envi
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer func() {
 			sliceCmdEnvFile = ""
-			_ = cmd.Flags().Set("env-file", "")
+			if err := cmd.Flags().Set("env-file", ""); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to reset env-file flag: %v\n", err)
+			}
 		}()
 
 		dashIdx := cmd.ArgsLenAtDash()

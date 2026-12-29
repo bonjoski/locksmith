@@ -1,17 +1,24 @@
 version: "2"
+
 run:
-  issues-exit-code: 1
-  tests: false
+  timeout: 5m
+  tests: true
+  build-tags:
+    - locksmith_admin
 
 linters:
+  default: standard
   enable:
-    - errcheck
-    - forbidigo
-    - ineffassign
-    - staticcheck
-    - unused
+    - bidichk      # Dangerous Unicode bidi characters (Trojan Source)
+    - bodyclose    # Unclosed HTTP response bodies
+    - contextcheck # Non-inherited context.Context (e.g., context.Background() in libs)
+    - errorlint    # Proper %w wrapping and errors.Is / errors.As usage
+    - forbidigo    # Locksmith-specific CLI stdout and atomic key-write invariants
+    - gosec        # Security static analysis (G204, G112, G304, etc.)
+    - noctx        # HTTP requests / exec.Command without context.Context
   settings:
     errcheck:
+      check-type-assertions: true
       check-blank: true
       exclude-functions:
         - (*bytes.Buffer).Write
@@ -20,6 +27,13 @@ linters:
         - fmt.Fprintln
         - fmt.Fprint
         - os.Remove
+    govet:
+      enable:
+        - copylocks
+        - shadow
+    gosec:
+      excludes:
+        - G104 # Covered by errcheck
     forbidigo:
       forbid:
         - pattern: ^fmt\.Print$
@@ -34,24 +48,20 @@ linters:
       - legacy
       - std-error-handling
     rules:
-      - path: _test\.go
+      # Test files may omit contextcheck, errcheck, forbidigo, gosec, noctx, and staticcheck checks where assertions fail directly.
+      - path: _test\.go$
         linters:
+          - contextcheck
           - errcheck
           - forbidigo
+          - gosec
+          - noctx
           - staticcheck
-      - path: cmd/summon-locksmith/
-        linters:
-          - forbidigo
-      - path: cmd/locksmith/cmd/(get|credential|integrations|list|run|slice)\.go
-        linters:
-          - errcheck
-          - forbidigo
-      - path: (pkg/locksmith|pkg/audit|pkg/slice|pkg/stepup|pkg/agent|scripts/dev)/
-        linters:
-          - errcheck
-          - staticcheck
-          - forbidigo
     paths:
       - third_party$
       - builtin$
       - examples$
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

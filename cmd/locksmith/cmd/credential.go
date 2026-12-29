@@ -246,7 +246,10 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 	}
 
 	// Check if credential already exists
-	existing, _ := ls.GetWithMetadata(key)
+	existing, err := ls.GetWithMetadata(key)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve credential for '%s': %w (if not yet stored, run: locksmith add %s <username> --git)", host, err, host)
+	}
 	if existing == nil {
 		// Credential does not exist in locksmith - error instead of storing
 		// This enforces explicit credential management via 'locksmith add --git'
@@ -288,7 +291,7 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 		metadata["path"] = inputs["path"]
 	}
 
-	err := ls.SetWithContext(
+	err = ls.SetWithContext(
 		key,
 		[]byte(password),
 		existing.ExpiresAt, // preserve existing expiration

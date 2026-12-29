@@ -43,9 +43,13 @@ var getCmd = &cobra.Command{
 		}
 
 		if noNewline {
-			fmt.Print(string(secret.Value))
+			if _, err := fmt.Fprint(cmd.OutOrStdout(), string(secret.Value)); err != nil {
+				return err
+			}
 		} else {
-			fmt.Println(string(secret.Value))
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(secret.Value)); err != nil {
+				return err
+			}
 		}
 
 		return nil
@@ -53,7 +57,10 @@ var getCmd = &cobra.Command{
 }
 
 func outputJSON(key string, secret *locksmith.Secret, config *locksmith.Config) error {
-	threshold, _ := config.GetExpiringThreshold()
+	threshold, err := config.GetExpiringThreshold()
+	if err != nil {
+		return fmt.Errorf("invalid expiring_threshold: %w", err)
+	}
 	status := secret.GetExpirationStatus(threshold)
 
 	output := map[string]interface{}{

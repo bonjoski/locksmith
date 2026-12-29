@@ -28,7 +28,7 @@ func checkCurveSupported(curve elliptic.Curve) error {
 
 func checkPointCoordinatesInField(pub *ecdsa.PublicKey) error {
 	p := pub.Curve.Params().P
-	if pub.X.Sign() <= 0 || pub.X.Cmp(p) >= 0 || pub.Y.Sign() <= 0 || pub.Y.Cmp(p) >= 0 {
+	if pub.X.Sign() <= 0 || pub.X.Cmp(p) >= 0 || pub.Y.Sign() <= 0 || pub.Y.Cmp(p) >= 0 { //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 		return ErrPointNotOnCurve
 	}
 	return nil
@@ -38,16 +38,16 @@ func checkWeierstrassEquation(pub *ecdsa.PublicKey) error {
 	p := pub.Curve.Params().P
 
 	// 1. LHS = y^2 mod p
-	lhs := new(big.Int).Mul(pub.Y, pub.Y)
+	lhs := new(big.Int).Mul(pub.Y, pub.Y) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	lhs.Mod(lhs, p)
 
 	// 2. RHS = (x^3 - 3x + b) mod p
-	x2 := new(big.Int).Mul(pub.X, pub.X)
+	x2 := new(big.Int).Mul(pub.X, pub.X) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	x2.Mod(x2, p)
-	x3 := new(big.Int).Mul(x2, pub.X)
+	x3 := new(big.Int).Mul(x2, pub.X) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	x3.Mod(x3, p)
 
-	threeX := new(big.Int).Mul(pub.X, bigThree)
+	threeX := new(big.Int).Mul(pub.X, bigThree) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	threeX.Mod(threeX, p)
 
 	rhs := new(big.Int).Sub(x3, threeX)
@@ -66,10 +66,10 @@ func checkWeierstrassEquation(pub *ecdsa.PublicKey) error {
 // CheckECPublicKey verifies that the elliptic curve public key point lies strictly
 // on the curve, is not at infinity, and conforms to standard NIST prime curves.
 func CheckECPublicKey(pub *ecdsa.PublicKey) error {
-	if pub == nil || pub.X == nil || pub.Y == nil {
+	if pub == nil || pub.X == nil || pub.Y == nil { //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 		return ErrPointAtInfinity
 	}
-	if pub.X.Sign() == 0 && pub.Y.Sign() == 0 {
+	if pub.X.Sign() == 0 && pub.Y.Sign() == 0 { //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 		return ErrPointAtInfinity
 	}
 	if err := checkCurveSupported(pub.Curve); err != nil {
@@ -132,18 +132,18 @@ func CheckECPrivateKey(priv *ecdsa.PrivateKey, opts CheckOptions) error {
 	if err := CheckECPublicKey(&priv.PublicKey); err != nil {
 		return err
 	}
-	if err := checkScalarBounds(priv.D, priv.Params().N); err != nil {
+	if err := checkScalarBounds(priv.D, priv.Params().N); err != nil { //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 		return err
 	}
 
 	curveByteLen := (priv.Params().BitSize + 7) / 8
-	dBytes := padScalarToCurveLen(priv.D.Bytes(), curveByteLen)
+	dBytes := padScalarToCurveLen(priv.D.Bytes(), curveByteLen) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 
 	if err := checkScalarEntropyAndWeight(dBytes, opts.MinEntropyRatio); err != nil {
 		return err
 	}
 
-	x, y := priv.ScalarBaseMult(priv.D.Bytes())
+	x, y := priv.ScalarBaseMult(priv.D.Bytes()) //nolint:staticcheck // TODO(RFC-2026-12-29-117): migrate deprecated Go 1.26 crypto/ecdsa raw fields
 	if x.Cmp(priv.X) != 0 || y.Cmp(priv.Y) != 0 {
 		return ErrPointNotOnCurve
 	}

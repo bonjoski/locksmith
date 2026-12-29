@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -34,8 +35,12 @@ Memory Slicing (--slice):
 		defer func() {
 			envFile = ""
 			sliceKey = ""
-			_ = cmd.Flags().Set("env-file", "")
-			_ = cmd.Flags().Set("slice", "")
+			if err := cmd.Flags().Set("env-file", ""); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to reset env-file flag: %v\n", err)
+			}
+			if err := cmd.Flags().Set("slice", ""); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to reset slice flag: %v\n", err)
+			}
 		}()
 
 		var exitCode int

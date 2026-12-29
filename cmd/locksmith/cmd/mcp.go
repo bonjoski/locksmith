@@ -237,10 +237,6 @@ type CheckoutLeaseOutput struct {
 	Delivery  string `json:"delivery"`
 }
 
-func handleCheckoutLease(lm *locksmith.LeaseManager, daemonSocketPath string, in CheckoutLeaseInput) (*CheckoutLeaseOutput, *mcp.CallToolResult) {
-	return handleCheckoutLeaseWithPolicy(lm, daemonSocketPath, in, nil)
-}
-
 func checkCheckoutLeasePolicy(pol *epvp.Policy, secretName string) *mcp.CallToolResult {
 	if pol == nil {
 		return nil

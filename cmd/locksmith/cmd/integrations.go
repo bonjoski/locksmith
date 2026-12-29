@@ -80,7 +80,9 @@ var integrationsDoctorCmd = &cobra.Command{
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "- %s\n", note)
 			}
 			if integrationsDoctorAI {
-				_ = runRedactedDoctorAdvisory(cmd, summary, findings)
+				if err := runRedactedDoctorAdvisory(cmd, summary, findings); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -110,9 +112,9 @@ func runRedactedDoctorAdvisory(cmd *cobra.Command, summary []string, findings []
 	if len(findings) == 0 {
 		rawPrompt.WriteString("Status: Clean. No plaintext credentials found.\n")
 	} else {
-		rawPrompt.WriteString(fmt.Sprintf("Status: Detected %d plaintext token finding(s).\n", len(findings)))
+		fmt.Fprintf(&rawPrompt, "Status: Detected %d plaintext token finding(s).\n", len(findings))
 		for _, f := range findings {
-			rawPrompt.WriteString(fmt.Sprintf("Finding: integration=%s, path=%s, key=%s\n", f.Integration, f.FilePath, f.KeyPath))
+			fmt.Fprintf(&rawPrompt, "Finding: integration=%s, path=%s, key=%s\n", f.Integration, f.FilePath, f.KeyPath)
 			if content, err := os.ReadFile(f.FilePath); err == nil {
 				rawPrompt.WriteString("Snippet:\n")
 				rawPrompt.Write(content)

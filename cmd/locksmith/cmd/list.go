@@ -37,7 +37,10 @@ var listCmd = &cobra.Command{
 			return nil
 		}
 
-		threshold, _ := cfg.GetExpiringThreshold()
+		threshold, err := cfg.GetExpiringThreshold()
+		if err != nil {
+			return fmt.Errorf("invalid expiring_threshold: %w", err)
+		}
 		keys := make([]string, 0, len(items))
 		for key := range items {
 			keys = append(keys, key)
