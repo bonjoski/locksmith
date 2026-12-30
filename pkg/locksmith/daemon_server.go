@@ -12,10 +12,22 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
 	"github.com/bonjoski/locksmith/v2/pkg/stepup"
+)
+
+const (
+	// DefaultMaxDaemonConns caps concurrent IPC connections accepted by DaemonServer.
+	DefaultMaxDaemonConns = 64
+	// DefaultDaemonReadTimeout bounds per-request frame reads.
+	DefaultDaemonReadTimeout = 10 * time.Second
+	// DefaultDaemonWriteTimeout bounds per-response frame writes.
+	DefaultDaemonWriteTimeout = 10 * time.Second
 )
 
 // DefaultSocketPath returns the standard user-scoped Unix socket path.
@@ -41,6 +53,13 @@ type DaemonServer struct {
 	socketPath        string
 	listener          net.Listener
 	closed            bool
+	maxConns          int
+	readTimeout       time.Duration
+	writeTimeout      time.Duration
+	connSem           *semaphore.Weighted
+	rejectedConns     atomic.Int64
+	activeConns       map[net.Conn]struct{}
+	wg                sync.WaitGroup
 	StepUpPublicKey   *mldsa.PublicKey
 	SessionAuthorizer func(peer *protocol.PeerCredentials, allowedSecrets []string) error
 	usedStepUpJTIs    map[string]int64
@@ -54,8 +73,43 @@ func NewDaemonServer(lm *LeaseManager, socketPath string) *DaemonServer {
 	return &DaemonServer{
 		lm:             lm,
 		socketPath:     socketPath,
+		maxConns:       DefaultMaxDaemonConns,
+		readTimeout:    DefaultDaemonReadTimeout,
+		writeTimeout:   DefaultDaemonWriteTimeout,
+		connSem:        semaphore.NewWeighted(DefaultMaxDaemonConns),
+		activeConns:    make(map[net.Conn]struct{}),
 		usedStepUpJTIs: make(map[string]int64),
 	}
+}
+
+// WithMaxConns overrides the maximum concurrent IPC connection cap prior to ListenAndServe.
+func (s *DaemonServer) WithMaxConns(maxConns int) *DaemonServer {
+	if maxConns <= 0 {
+		return s
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxConns = maxConns
+	s.connSem = semaphore.NewWeighted(int64(maxConns))
+	return s
+}
+
+// WithTimeouts overrides per-frame read and write deadlines prior to ListenAndServe.
+func (s *DaemonServer) WithTimeouts(readTimeout, writeTimeout time.Duration) *DaemonServer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if readTimeout > 0 {
+		s.readTimeout = readTimeout
+	}
+	if writeTimeout > 0 {
+		s.writeTimeout = writeTimeout
+	}
+	return s
+}
+
+// RejectedConns returns the total number of connections shed at the concurrency cap.
+func (s *DaemonServer) RejectedConns() int64 {
+	return s.rejectedConns.Load()
 }
 
 // SocketPath returns the configured socket location.
@@ -71,6 +125,28 @@ func removeIfExists(path string) error {
 		return err
 	}
 	return nil
+}
+
+// removeIfSameFile unlinks path only when its current Lstat inode matches expected,
+// preventing delayed shutdown cleanup from removing a replacement daemon's live socket.
+func removeIfSameFile(path string, expected os.FileInfo) {
+	if path == "" || expected == nil {
+		return
+	}
+	cur, err := os.Lstat(path)
+	if err != nil {
+		return
+	}
+	if !os.SameFile(expected, cur) {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func (s *DaemonServer) untrackConn(conn net.Conn) {
+	s.mu.Lock()
+	delete(s.activeConns, conn)
+	s.mu.Unlock()
 }
 
 // ListenAndServe creates the socket and serves client connections until ctx is cancelled.
@@ -123,20 +199,72 @@ func setupSocketListener(socketPath string) (net.Listener, string, error) {
 	return l, compatSymlink, nil
 }
 
+func lstatOptional(path string) os.FileInfo {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+func (s *DaemonServer) trackAcceptedConn(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if s.activeConns == nil {
+		s.activeConns = make(map[net.Conn]struct{})
+	}
+	s.activeConns[conn] = struct{}{}
+	s.wg.Add(1)
+	return true
+}
+
 func (s *DaemonServer) ListenAndServe(ctx context.Context) error {
 	l, compatSymlink, err := setupSocketListener(s.socketPath)
 	if err != nil {
 		return err
 	}
 
+	sockInfo := lstatOptional(s.socketPath)
+	symlinkInfo := lstatOptional(compatSymlink)
+
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		removeIfSameFile(compatSymlink, symlinkInfo)
+		removeIfSameFile(s.socketPath, sockInfo)
+		return nil
+	}
 	s.listener = l
+	if s.connSem == nil {
+		mc := s.maxConns
+		if mc <= 0 {
+			mc = DefaultMaxDaemonConns
+		}
+		s.connSem = semaphore.NewWeighted(int64(mc))
+	}
+	sem := s.connSem
+	readTimeout := s.readTimeout
+	writeTimeout := s.writeTimeout
 	s.mu.Unlock()
+	if readTimeout <= 0 {
+		readTimeout = DefaultDaemonReadTimeout
+	}
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultDaemonWriteTimeout
+	}
 
 	defer func() {
-		_ = removeIfExists(compatSymlink)
 		_ = l.Close()
-		_ = removeIfExists(s.socketPath)
+		removeIfSameFile(compatSymlink, symlinkInfo)
+		removeIfSameFile(s.socketPath, sockInfo)
+		s.wg.Wait()
 	}()
 
 	go func() {
@@ -156,18 +284,40 @@ func (s *DaemonServer) ListenAndServe(ctx context.Context) error {
 			return err
 		}
 
-		go s.handleConnection(conn)
+		if !sem.TryAcquire(1) {
+			s.rejectedConns.Add(1)
+			_ = conn.Close()
+			continue
+		}
+
+		if !s.trackAcceptedConn(conn) {
+			sem.Release(1)
+			_ = conn.Close()
+			return nil
+		}
+
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer sem.Release(1)
+			defer s.untrackConn(c)
+			s.handleConnection(c, readTimeout, writeTimeout)
+		}(conn)
 	}
 }
 
-func (s *DaemonServer) handleConnection(conn net.Conn) {
+func (s *DaemonServer) handleConnection(conn net.Conn, readTimeout, writeTimeout time.Duration) {
 	defer conn.Close()
 
-	// Set connection deadline to prevent socket starvation
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	// Refresh per-frame read deadline to bound slow/stalled clients without clearing it indefinitely.
+	if err := conn.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+		return
+	}
 
 	peer, err := protocol.GetPeerInfo(conn)
 	if err != nil {
+		if setErr := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); setErr != nil {
+			return
+		}
 		writeJSONError(conn, fmt.Sprintf("failed to authenticate peer: %v", err))
 		return
 	}
@@ -181,10 +331,20 @@ func (s *DaemonServer) handleConnection(conn net.Conn) {
 		if errors.Is(err, io.EOF) {
 			return
 		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return
+		}
+		if setErr := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); setErr != nil {
+			return
+		}
 		writeJSONError(conn, "malformed JSON request")
 		return
 	}
 	if len(rawPayload) > maxDaemonRequestBytes {
+		if setErr := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); setErr != nil {
+			return
+		}
 		writeJSONError(conn, "request exceeds maximum size")
 		return
 	}
@@ -198,11 +358,29 @@ func (s *DaemonServer) handleConnection(conn net.Conn) {
 		Action protocol.Action `json:"action"`
 	}
 	if err := json.Unmarshal(payload, &baseReq); err != nil {
+		if setErr := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); setErr != nil {
+			return
+		}
 		writeJSONError(conn, "malformed JSON request")
 		return
 	}
 
-	s.dispatchAction(conn, baseReq.Action, payload, peer)
+	// Keep write deadlines refreshed on each Write so slow interactive auth prompts never expire writes early.
+	s.dispatchAction(&writeDeadlineConn{Conn: conn, writeTimeout: writeTimeout}, baseReq.Action, payload, peer)
+}
+
+type writeDeadlineConn struct {
+	net.Conn
+	writeTimeout time.Duration
+}
+
+func (w *writeDeadlineConn) Write(p []byte) (int, error) {
+	if w.writeTimeout > 0 {
+		if err := w.SetWriteDeadline(time.Now().Add(w.writeTimeout)); err != nil {
+			return 0, err
+		}
+	}
+	return w.Conn.Write(p)
 }
 
 func (s *DaemonServer) dispatchAction(conn net.Conn, action protocol.Action, payload []byte, peer *protocol.PeerCredentials) {
@@ -506,7 +684,7 @@ func writeJSONError(conn net.Conn, msg string) {
 	})
 }
 
-// Close gracefully stops the listener and lease manager.
+// Close gracefully stops the listener, active IPC connections, and lease manager.
 func (s *DaemonServer) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -514,11 +692,22 @@ func (s *DaemonServer) Close() error {
 		return nil
 	}
 	s.closed = true
-	var err error
-	if s.listener != nil {
-		err = s.listener.Close()
+	ln := s.listener
+	s.listener = nil
+	conns := make([]net.Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
 	}
+	s.activeConns = nil
 	s.mu.Unlock()
+
+	var err error
+	if ln != nil {
+		err = ln.Close()
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
 
 	if s.lm != nil {
 		_ = s.lm.Close()
