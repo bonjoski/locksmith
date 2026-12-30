@@ -8,7 +8,7 @@ if [ -x "$GOBIN/argus" ] || command -v argus >/dev/null 2>&1; then
     exit 0
 fi
 
-VERSION="0.5.0"
+VERSION="0.13.1"
 OS_RAW="$(uname -s)"
 case "$OS_RAW" in
     Darwin*) OS="darwin" ;;

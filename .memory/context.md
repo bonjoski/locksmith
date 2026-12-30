@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- refactor(kit): migrate epvp, ux, buildinfo, fsconfine, redact, safehttp, and peercred to bonjoski/kit@v0.1.2
 - ci(lint): upgrade golangci-lint v2 ratchet and burn down legacy path exclusions
 - Make AuthZeroizeHook and ZeroizeOnHandshake cancellable
 - docs(agents): deduplicate commit/signing boilerplate and delete stale CLAUDE.md
 - ci(workflows): deduplicate macOS tests and move fuzzing to weekly Ubuntu
-- fix(rotator,gitsign,slice): bound HTTP/stdin/FD reads, harden rotator redirects/HTTPS, and fix slice_other async write
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.
