@@ -80,3 +80,39 @@ func TestAdversarial_HandleGitVerifyOversizedFiles(t *testing.T) {
 		t.Fatalf("expected oversized dataFile rejection, got code=%d err=%v", code, err)
 	}
 }
+
+func TestAdversarial_HandleGitVerifyRejectsSymlink(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("WriteFile target: %v", err)
+	}
+	okFile := filepath.Join(dir, "ok.txt")
+	if err := os.WriteFile(okFile, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("WriteFile ok: %v", err)
+	}
+	symPath := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(target, symPath); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "symlink_sig", args: []string{"--verify", symPath, okFile}},
+		{name: "symlink_data", args: []string{"--verify", okFile, symPath}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code, err := HandleGitInvocation(tc.args, nil, &stdout, &stderr, priv, &priv.PublicKey)
+			if code == 0 || err == nil {
+				t.Fatalf("expected symlink rejection, got code=%d err=%v", code, err)
+			}
+		})
+	}
+}

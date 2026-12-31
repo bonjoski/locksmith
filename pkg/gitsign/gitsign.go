@@ -28,7 +28,7 @@ const (
 )
 
 func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(filepath.Clean(path))
+	f, err := openRegularFileNoBlock(path)
 	if err != nil {
 		return nil, err
 	}
