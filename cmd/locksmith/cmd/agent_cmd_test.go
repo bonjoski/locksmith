@@ -53,7 +53,7 @@ func TestAgentAddCommand(t *testing.T) {
 	env.app.Locksmith.Backend = mb
 
 	// 3. Execute 'locksmith agent add my-key <path>'
-	if err := env.exec("agent", "add", "my-key", privPath); err != nil {
+	if err = env.exec("agent", "add", "my-key", privPath); err != nil {
 		t.Fatalf("Execute 'agent add' failed: %v", err)
 	}
 

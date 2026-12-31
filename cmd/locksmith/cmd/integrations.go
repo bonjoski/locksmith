@@ -187,9 +187,9 @@ func newIntegrationsMigrateCmd(app *App) *cobra.Command {
 
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Integration migration report:")
 			for _, name := range targets {
-				stored, missing, err := migrateIntegrationSecrets(app.Locksmith, name)
-				if err != nil {
-					return err
+				stored, missing, migErr := migrateIntegrationSecrets(app.Locksmith, name)
+				if migErr != nil {
+					return migErr
 				}
 
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "- %s: stored %d secret(s)\n", name, len(stored))

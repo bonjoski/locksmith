@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- refactor(cmd): replace Cobra init() globals with App DI and split oversized CLI files
 - fix(gitsign,rotator): harden non-blocking regular-file open and add direct rotator HTTP tests
 - fix(signals): adopt signal.NotifyContext, harden buildkit loop, and guard WorkloadServer Start/Stop
 - test(daemon): handle Windows AF_UNIX mode semantics in backpressure tests
 - fix(exec): migrate residual exec.Command calls to CommandContext
-- fix(daemon): add semaphore connection caps, per-RPC deadlines, and inode-safe socket shutdown
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,14 @@ func resolveAgentSocketPath(override string) (string, error) {
 	return agent.DefaultSocketPath()
 }
 
-func inspectAgentSocket(sockPath string) (agentSocketStatus, error) {
+func agentCmdContext(cmd *cobra.Command) context.Context {
+	if cmd != nil && cmd.Context() != nil {
+		return cmd.Context()
+	}
+	return context.Background()
+}
+
+func inspectAgentSocket(ctx context.Context, sockPath string) (agentSocketStatus, error) {
 	st := agentSocketStatus{SocketPath: sockPath}
 	parent := filepath.Dir(sockPath)
 	if pfi, pErr := os.Lstat(parent); pErr == nil {
@@ -79,7 +87,8 @@ func inspectAgentSocket(sockPath string) (agentSocketStatus, error) {
 		return st, pErr
 	}
 
-	conn, dErr := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
+	dialer := &net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, dErr := dialer.DialContext(ctx, "unix", sockPath)
 	if dErr != nil {
 		st.Stale = true
 		st.Detail = fmt.Sprintf("stale socket (dial failed: %v)", dErr)
@@ -143,7 +152,7 @@ func newAgentStatusCmd(app *App, opts *agentOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, inspectErr := inspectAgentSocket(sockPath)
+			st, inspectErr := inspectAgentSocket(agentCmdContext(cmd), sockPath)
 			if app.JSONOutput {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetEscapeHTML(false)
@@ -188,7 +197,7 @@ func newAgentHealthCmd(app *App, opts *agentOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, inspectErr := inspectAgentSocket(sockPath)
+			st, inspectErr := inspectAgentSocket(agentCmdContext(cmd), sockPath)
 			if inspectErr != nil && st.Detail == "" {
 				st.Detail = inspectErr.Error()
 			}
@@ -243,7 +252,7 @@ func newAgentEnvCmd(app *App, opts *agentOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, inspectErr := inspectAgentSocket(sockPath)
+			st, inspectErr := inspectAgentSocket(agentCmdContext(cmd), sockPath)
 			if inspectErr != nil {
 				return &ux.FixForwardError{
 					Tool:           "locksmith",
@@ -280,7 +289,7 @@ func newAgentStopCmd(app *App, opts *agentOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, inspectErr := inspectAgentSocket(sockPath)
+			st, inspectErr := inspectAgentSocket(agentCmdContext(cmd), sockPath)
 			if inspectErr != nil {
 				return &ux.FixForwardError{
 					Tool:           "locksmith",
@@ -355,7 +364,7 @@ func newAgentGCCmd(app *App, opts *agentOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, inspectErr := inspectAgentSocket(sockPath)
+			st, inspectErr := inspectAgentSocket(agentCmdContext(cmd), sockPath)
 			if inspectErr != nil {
 				return &ux.FixForwardError{
 					Tool:           "locksmith",

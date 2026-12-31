@@ -51,7 +51,7 @@ func newAWSCredsCmd(app *App) *cobra.Command {
 
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetEscapeHTML(false)
-			return enc.Encode(resp)
+			return enc.Encode(resp) // #nosec G117 -- AWS CLI credential_process JSON stdout contract
 		},
 	}
 	cmd.Flags().IntVar(&ttlSeconds, "ttl", 300, "Advertised credential expiration window in seconds")

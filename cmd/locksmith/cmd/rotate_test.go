@@ -118,7 +118,7 @@ func TestCLIRotateCommand(t *testing.T) {
 
 	// 3. Force rotate a specific key
 	env.resetCmd()
-	if err := env.exec("rotate", "db/valid-key"); err != nil {
+	if err = env.exec("rotate", "db/valid-key"); err != nil {
 		t.Fatalf("Execute 'rotate db/valid-key' failed: %v", err)
 	}
 

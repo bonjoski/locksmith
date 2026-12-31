@@ -216,13 +216,15 @@ func checkServeSpiffePolicy() error {
 	return nil
 }
 
-func validateAllowedCIDs(cids []uint) error {
+func validateAllowedCIDs(cids []uint) ([]uint32, error) {
+	out := make([]uint32, 0, len(cids))
 	for _, cid := range cids {
 		if cid > math.MaxUint32 || cid < 3 {
-			return fmt.Errorf("invalid --allowed-cid %d: must be between 3 and %d", cid, uint32(math.MaxUint32))
+			return nil, fmt.Errorf("invalid --allowed-cid %d: must be between 3 and %d", cid, uint32(math.MaxUint32))
 		}
+		out = append(out, uint32(cid))
 	}
-	return nil
+	return out, nil
 }
 
 func runWorkloadServerWithSignals(cmd *cobra.Command, ws *spiffe.WorkloadServer) error {
@@ -246,7 +248,7 @@ func runWorkloadServerWithSignals(cmd *cobra.Command, ws *spiffe.WorkloadServer)
 			return
 		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nShutting down SPIFFE Workload API server...")
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 3*time.Second)
 		defer cancel()
 		if stopErr := ws.Stop(ctx); stopErr != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Error stopping SPIFFE server: %v\n", stopErr)
@@ -267,7 +269,8 @@ func runCAServeSpiffeCmd(app *App, parent *caOptions, opts *caServeSpiffeOptions
 	if err := checkServeSpiffePolicy(); err != nil {
 		return err
 	}
-	if err := validateAllowedCIDs(opts.allowedCIDs); err != nil {
+	allowedCIDs, err := validateAllowedCIDs(opts.allowedCIDs)
+	if err != nil {
 		return err
 	}
 
@@ -289,9 +292,7 @@ func runCAServeSpiffeCmd(app *App, parent *caOptions, opts *caServeSpiffeOptions
 	for _, warn := range pol.Warnings() {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  SPIFFE Policy Warning: %s\n", warn)
 	}
-	for _, cid := range opts.allowedCIDs {
-		pol.AllowedCIDs = append(pol.AllowedCIDs, uint32(cid))
-	}
+	pol.AllowedCIDs = append(pol.AllowedCIDs, allowedCIDs...)
 	if opts.vsockPort > 0 && len(pol.AllowedCIDs) == 0 {
 		return errors.New("fatal: --vsock-port requires at least one allowed microVM CID configured in policy.json or via --allowed-cid")
 	}

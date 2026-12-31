@@ -140,7 +140,7 @@ func TestAddCommandWithGitFlag(t *testing.T) {
 	// Test 2: add with host only (1 arg) and username prompted
 	env.resetCmd()
 	env.setIn("promptuser\npromptpassword\n")
-	if err := env.exec("add", "gitlab.com", "--git"); err != nil {
+	if err = env.exec("add", "gitlab.com", "--git"); err != nil {
 		t.Fatalf("Failed to execute add command with --git flag: %v", err)
 	}
 

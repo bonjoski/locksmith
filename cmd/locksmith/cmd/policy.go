@@ -120,7 +120,7 @@ func resolveSliceCandidate(cmd *cobra.Command, args []string) string {
 }
 
 func resolveRunCandidate(cmd *cobra.Command, args []string) string {
-	sliceVal, _ := cmd.Flags().GetString("slice")
+	sliceVal := getFlagString(cmd, "slice")
 	if strings.TrimSpace(sliceVal) != "" && sliceVal != "true" {
 		return sliceVal
 	}
@@ -135,8 +135,7 @@ func resolveSecretPolicyCandidate(cmd *cobra.Command, args []string) string {
 	case "get", "delete", "rm", "exists", "rotate":
 		return firstNonEmptyArg(args)
 	case "add":
-		addGit, _ := cmd.Flags().GetBool("git")
-		if !addGit {
+		if !getFlagBool(cmd, "git") {
 			return firstNonEmptyArg(args)
 		}
 	case "slice":

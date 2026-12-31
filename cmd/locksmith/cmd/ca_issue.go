@@ -346,7 +346,7 @@ func runCAIssueCmd(app *App, parent *caOptions, opts *caIssueOptions, cmd *cobra
 	if err != nil {
 		return err
 	}
-	if err := checkCACommandPolicy(effectiveTTL, opts.spiffeID); err != nil {
+	if err = checkCACommandPolicy(effectiveTTL, opts.spiffeID); err != nil {
 		return err
 	}
 	rootCA, err := loadRootCA(app.Locksmith, parent.defaultCADir())
@@ -354,7 +354,7 @@ func runCAIssueCmd(app *App, parent *caOptions, opts *caIssueOptions, cmd *cobra
 		return err
 	}
 	certsDir := getDefaultCertsDir()
-	if err := os.MkdirAll(certsDir, 0700); err != nil {
+	if err = os.MkdirAll(certsDir, 0700); err != nil {
 		return fmt.Errorf("failed to create certs directory %s: %w", certsDir, err)
 	}
 	bundle, certType, baseName, err := issueDualBundle(rootCA, opts)

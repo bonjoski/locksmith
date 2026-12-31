@@ -35,6 +35,19 @@ var (
 	}
 )
 
+func getFlagBool(cmd *cobra.Command, name string) bool {
+	v, err := cmd.Flags().GetBool(name)
+	return err == nil && v
+}
+
+func getFlagString(cmd *cobra.Command, name string) string {
+	v, err := cmd.Flags().GetString(name)
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
 func shouldSkipVaultInit(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false
@@ -47,13 +60,12 @@ func shouldSkipVaultInit(cmd *cobra.Command) bool {
 	}
 	switch cmd.Name() {
 	case "step-up":
-		status, _ := cmd.Flags().GetBool("status")
-		revoke, _ := cmd.Flags().GetBool("revoke")
-		verify, _ := cmd.Flags().GetString("verify")
+		status := getFlagBool(cmd, "status")
+		revoke := getFlagBool(cmd, "revoke")
+		verify := getFlagString(cmd, "verify")
 		return status || revoke || verify != ""
 	case "migrate":
-		dryRun, _ := cmd.Flags().GetBool("dry-run")
-		return dryRun
+		return getFlagBool(cmd, "dry-run")
 	default:
 		return false
 	}
@@ -85,7 +97,7 @@ func (a *App) ensureLocksmithInitialized(epvpPol epvp.Policy, epvpActive bool) e
 	a.Locksmith, err = locksmith.NewWithOptions(opts)
 	if err != nil {
 		if a.NonInteractive {
-			return &ux.FixForwardError{
+			return &ux.FixForwardError{ // #nosec G101 -- static error metadata, not a credential
 				Tool:           "locksmith",
 				Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
 				Summary:        "Interactive biometric prompt blocked in --non-interactive mode.",

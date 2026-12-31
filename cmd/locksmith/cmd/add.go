@@ -196,7 +196,7 @@ func resolveGitTarget(reader *bufio.Reader, cmd *cobra.Command, args []string) (
 	if host == "" {
 		return "", "", fmt.Errorf("git host cannot be empty")
 	}
-	if err := validateCredentialComponent("host", host, false); err != nil {
+	if err = validateCredentialComponent("host", host, false); err != nil {
 		return "", "", err
 	}
 	if len(args) < 2 {
@@ -226,7 +226,7 @@ func runAddGit(app *App, opts *addOptions, cmd *cobra.Command, args []string) er
 	if len(secretBytes) == 0 {
 		return fmt.Errorf("password/token cannot be empty")
 	}
-	if err := validateCredentialOutputLine("password", string(secretBytes)); err != nil {
+	if err = validateCredentialOutputLine("password", string(secretBytes)); err != nil {
 		return err
 	}
 
