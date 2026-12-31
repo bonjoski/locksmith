@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,17 @@ import (
 
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
 )
+
+func socketReady(sockPath string) bool {
+	fi, err := os.Lstat(sockPath)
+	if err != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return fi.Mode().Perm() == 0600
+}
 
 func startBackpressureDaemon(t *testing.T, maxConns int, readTimeout, writeTimeout time.Duration) (*DaemonServer, string, func()) {
 	t.Helper()
@@ -36,7 +48,7 @@ func startBackpressureDaemon(t *testing.T, maxConns int, readTimeout, writeTimeo
 	deadline := time.Now().Add(2 * time.Second)
 	ready := false
 	for time.Now().Before(deadline) {
-		if fi, sErr := os.Lstat(sockPath); sErr == nil && fi.Mode().Perm() == 0600 {
+		if socketReady(sockPath) {
 			ready = true
 			break
 		}
@@ -278,7 +290,7 @@ func waitForSocketReady(t *testing.T, sockPath string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if fi, err := os.Lstat(sockPath); err == nil && fi.Mode().Perm() == 0600 {
+		if socketReady(sockPath) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
