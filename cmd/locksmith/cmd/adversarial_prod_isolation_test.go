@@ -13,12 +13,13 @@ import (
 // and bypass hardware enclave / Touch ID biometric authentication in production.
 func TestAdversarial_TestHarnessIsolationInProduction(t *testing.T) {
 	t.Setenv("LOCKSMITH_MOCK_BACKEND", "1")
-	// In builds without the locksmith_test_harness tag, initTestHarnessLocksmith returns false
+	// In builds without the locksmith_test_harness tag, defaultInitTestHarness returns false
 	// and never initializes MockBackend or bypasses biometrics.
-	cfg := &locksmith.Config{
+	app := NewApp(locksmith.Version)
+	app.Config = &locksmith.Config{
 		Auth: locksmith.AuthConfig{RequireBiometrics: true},
 	}
-	if initTestHarnessLocksmith(cfg) {
-		t.Fatalf("CRITICAL SECURITY VULNERABILITY: initTestHarnessLocksmith returned true in build without locksmith_test_harness tag! Production binary contains active test hook backdoor.")
+	if defaultInitTestHarness(app) {
+		t.Fatalf("CRITICAL SECURITY VULNERABILITY: defaultInitTestHarness returned true in build without locksmith_test_harness tag! Production binary contains active test hook backdoor.")
 	}
 }

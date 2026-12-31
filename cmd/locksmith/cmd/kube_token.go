@@ -24,66 +24,64 @@ type KubeExecCredentialStatus struct {
 	ExpirationTimestamp string `json:"expirationTimestamp,omitempty"`
 }
 
-var kubeTokenTTLSeconds int
-
-var kubeTokenCmd = &cobra.Command{
-	Use:     "kube-token <cluster>",
-	GroupID: GroupPlugins,
-	Short:   "[Plugin: Raw-Stdout] Emit Kubernetes ExecCredential JSON from Locksmith",
-	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cluster := strings.TrimSpace(args[0])
-		if cluster == "" || strings.ContainsAny(cluster, "/\\\x00 \t\r\n") || strings.Contains(cluster, "..") {
-			return fmt.Errorf("invalid Kubernetes cluster name %q", args[0])
-		}
-		if ls == nil {
-			return fmt.Errorf("locksmith vault is not initialized")
-		}
-
-		opts := ls.Options
-		if opts.AuditIdentity == "" {
-			opts.AuditIdentity = "kube:exec_credential:" + cluster
-		}
-
-		tokBytes, err := ls.GetWithOptions("kube/"+cluster+"/token", opts)
-		if err != nil || len(tokBytes) == 0 {
-			tokBytes, err = ls.GetWithOptions("kube/"+cluster, opts)
-		}
-		if err != nil || len(tokBytes) == 0 {
-			if nonInteractive {
-				return &ux.FixForwardError{
-					Tool:           "locksmith",
-					Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
-					Summary:        fmt.Sprintf("Kubernetes token for cluster %q unavailable in non-interactive mode", cluster),
-					RemediationCmd: "locksmith step-up",
-					WhyOneLiner:    biometricNonInteractiveWhy,
-					ExitCode:       82,
-				}
+func newKubeTokenCmd(app *App) *cobra.Command {
+	var ttlSeconds int
+	cmd := &cobra.Command{
+		Use:     "kube-token <cluster>",
+		GroupID: GroupPlugins,
+		Short:   "[Plugin: Raw-Stdout] Emit Kubernetes ExecCredential JSON from Locksmith",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cluster := strings.TrimSpace(args[0])
+			if cluster == "" || strings.ContainsAny(cluster, "/\\\x00 \t\r\n") || strings.Contains(cluster, "..") {
+				return fmt.Errorf("invalid Kubernetes cluster name %q", args[0])
 			}
-			return fmt.Errorf("kubernetes token 'kube/%s/token' not found in Locksmith vault", cluster)
-		}
-		defer slice.ExplicitBzero(tokBytes)
+			if app.Locksmith == nil {
+				return fmt.Errorf("locksmith vault is not initialized")
+			}
 
-		ttl := time.Duration(kubeTokenTTLSeconds) * time.Second
-		if ttl <= 0 {
-			ttl = 5 * time.Minute
-		}
-		resp := KubeExecCredential{
-			APIVersion: "client.authentication.k8s.io/v1",
-			Kind:       "ExecCredential",
-			Status: KubeExecCredentialStatus{
-				Token:               strings.TrimSpace(string(tokBytes)),
-				ExpirationTimestamp: time.Now().UTC().Add(ttl).Format(time.RFC3339),
-			},
-		}
+			opts := app.Locksmith.Options
+			if opts.AuditIdentity == "" {
+				opts.AuditIdentity = "kube:exec_credential:" + cluster
+			}
 
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
-		return enc.Encode(resp)
-	},
-}
+			tokBytes, err := app.Locksmith.GetWithOptions("kube/"+cluster+"/token", opts)
+			if err != nil || len(tokBytes) == 0 {
+				tokBytes, err = app.Locksmith.GetWithOptions("kube/"+cluster, opts)
+			}
+			if err != nil || len(tokBytes) == 0 {
+				if app.NonInteractive {
+					return &ux.FixForwardError{
+						Tool:           "locksmith",
+						Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
+						Summary:        fmt.Sprintf("Kubernetes token for cluster %q unavailable in non-interactive mode", cluster),
+						RemediationCmd: "locksmith step-up",
+						WhyOneLiner:    biometricNonInteractiveWhy,
+						ExitCode:       82,
+					}
+				}
+				return fmt.Errorf("kubernetes token 'kube/%s/token' not found in Locksmith vault", cluster)
+			}
+			defer slice.ExplicitBzero(tokBytes)
 
-func init() {
-	rootCmd.AddCommand(kubeTokenCmd)
-	kubeTokenCmd.Flags().IntVar(&kubeTokenTTLSeconds, "ttl", 300, "Advertised token expiration window in seconds")
+			ttl := time.Duration(ttlSeconds) * time.Second
+			if ttl <= 0 {
+				ttl = 5 * time.Minute
+			}
+			resp := KubeExecCredential{
+				APIVersion: "client.authentication.k8s.io/v1",
+				Kind:       "ExecCredential",
+				Status: KubeExecCredentialStatus{
+					Token:               strings.TrimSpace(string(tokBytes)),
+					ExpirationTimestamp: time.Now().UTC().Add(ttl).Format(time.RFC3339),
+				},
+			}
+
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetEscapeHTML(false)
+			return enc.Encode(resp)
+		},
+	}
+	cmd.Flags().IntVar(&ttlSeconds, "ttl", 300, "Advertised token expiration window in seconds")
+	return cmd
 }

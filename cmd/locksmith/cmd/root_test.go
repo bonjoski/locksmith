@@ -7,10 +7,11 @@ import (
 )
 
 func TestRootExecute(t *testing.T) {
-	// Setup a dummy Locksmith and Config to avoid real initialization which requires native keychain.
-	// Disable the PersistentPreRunE to avoid real initialization.
-	rootCmd.PersistentPreRunE = nil
-	// Ensure no arguments are passed.
-	rootCmd.SetArgs([]string{})
-	Execute("test-version")
+	app := NewApp("test-version")
+	root := NewRootCmd(app)
+	root.PersistentPreRunE = nil
+	root.SetArgs([]string{})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("root.Execute failed: %v", err)
+	}
 }

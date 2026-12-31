@@ -14,10 +14,10 @@ import (
 )
 
 func TestCredentialGet(t *testing.T) {
-	outBuf, _ := setupTest()
+	env := newTestEnv()
 
 	// Pre-seed some secrets into the mock cache/backend
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	_ = mc.Set("git/github.com/myuser", locksmith.Secret{
 		Value:     []byte("password123"),
 		CreatedAt: time.Now(),
@@ -31,17 +31,12 @@ func TestCredentialGet(t *testing.T) {
 	}, locksmith.DefaultCacheTTL)
 
 	// Test 1: get exact match
-	stdin := "protocol=https\nhost=github.com\nusername=myuser\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"credential", "get"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=github.com\nusername=myuser\n\n")
+	if err := env.exec("credential", "get"); err != nil {
 		t.Fatalf("Failed to execute credential get: %v", err)
 	}
 
-	outStr := outBuf.String()
+	outStr := env.out.String()
 	if !strings.Contains(outStr, "username=myuser") {
 		t.Errorf("Expected username=myuser in output, got %q", outStr)
 	}
@@ -50,25 +45,20 @@ func TestCredentialGet(t *testing.T) {
 	}
 
 	// Direct lookup check
-	directSecret, directErr := ls.GetWithMetadata("github/gh/token")
+	directSecret, directErr := env.app.Locksmith.GetWithMetadata("github/gh/token")
 	t.Logf("Direct lookup of github/gh/token: secret=%+v, err=%v", directSecret, directErr)
 	if directSecret != nil {
 		t.Logf("Direct value: %q", string(directSecret.Value))
 	}
 
 	// Test 2: fallback to github/gh/token
-	outBuf.Reset()
-	stdin = "protocol=https\nhost=github.com\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"credential", "get"})
-
-	err = rootCmd.Execute()
-	if err != nil {
+	env.resetCmd()
+	env.setIn("protocol=https\nhost=github.com\n\n")
+	if err := env.exec("credential", "get"); err != nil {
 		t.Fatalf("Failed to execute credential get: %v", err)
 	}
 
-	outStr = outBuf.String()
+	outStr = env.out.String()
 	t.Logf("Fallback test output: %q", outStr)
 	// Since no username is in stdin, it falls back to github/gh/token.
 	// Since it's github/gh/token, the username outputs as "oauth2".
@@ -81,18 +71,14 @@ func TestCredentialGet(t *testing.T) {
 }
 
 func TestCredentialStore(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 
-	stdin := "protocol=https\nhost=gitlab.com\nusername=gitlabuser\npassword=tokenabc\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetArgs([]string{"credential", "store"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=gitlab.com\nusername=gitlabuser\npassword=tokenabc\n\n")
+	if err := env.exec("credential", "store"); err != nil {
 		t.Fatalf("Failed to execute credential store: %v", err)
 	}
 
-	secret, err := ls.GetWithMetadata("git/gitlab.com/gitlabuser")
+	secret, err := env.app.Locksmith.GetWithMetadata("git/gitlab.com/gitlabuser")
 	if err != nil {
 		t.Fatalf("Failed to retrieve stored secret: %v", err)
 	}
@@ -109,19 +95,15 @@ func TestCredentialStore(t *testing.T) {
 }
 
 func TestCredentialErase(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	_ = mc.Set("git/github.com/myuser", locksmith.Secret{
 		Value: []byte("pass"),
 	}, locksmith.DefaultCacheTTL)
 
-	stdin := "protocol=https\nhost=github.com\nusername=myuser\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetArgs([]string{"credential", "erase"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=github.com\nusername=myuser\n\n")
+	if err := env.exec("credential", "erase"); err != nil {
 		t.Fatalf("Failed to execute credential erase: %v", err)
 	}
 
@@ -132,20 +114,15 @@ func TestCredentialErase(t *testing.T) {
 }
 
 func TestAddCommandWithGitFlag(t *testing.T) {
-	outBuf, _ := setupTest()
+	env := newTestEnv()
 
 	// Test 1: add with host and username (2 args)
-	stdin := "mypassword123\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"add", "github.com", "mygituser", "--git"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("mypassword123\n")
+	if err := env.exec("add", "github.com", "mygituser", "--git"); err != nil {
 		t.Fatalf("Failed to execute add command with --git flag: %v", err)
 	}
 
-	secret, err := ls.GetWithMetadata("git/github.com/mygituser")
+	secret, err := env.app.Locksmith.GetWithMetadata("git/github.com/mygituser")
 	if err != nil {
 		t.Fatalf("Failed to retrieve stored git secret: %v", err)
 	}
@@ -161,20 +138,13 @@ func TestAddCommandWithGitFlag(t *testing.T) {
 	}
 
 	// Test 2: add with host only (1 arg) and username prompted
-	outBuf.Reset()
-	_, _ = setupTest() // reset
-	addGit = true      // setupTest resets it, so we must set it back to true
-	stdin = "promptuser\npromptpassword\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"add", "gitlab.com", "--git"})
-
-	err = rootCmd.Execute()
-	if err != nil {
+	env.resetCmd()
+	env.setIn("promptuser\npromptpassword\n")
+	if err := env.exec("add", "gitlab.com", "--git"); err != nil {
 		t.Fatalf("Failed to execute add command with --git flag: %v", err)
 	}
 
-	secret, err = ls.GetWithMetadata("git/gitlab.com/promptuser")
+	secret, err = env.app.Locksmith.GetWithMetadata("git/gitlab.com/promptuser")
 	if err != nil {
 		t.Fatalf("Failed to retrieve stored git secret: %v", err)
 	}
@@ -191,15 +161,15 @@ func TestAddCommandWithGitFlag(t *testing.T) {
 }
 
 func TestCredentialCommand_SetsOnlyCached(t *testing.T) {
-	outBuf, _ := setupTest()
+	env := newTestEnv()
 
 	// Verify OnlyCached starts as false
-	if ls.Options.OnlyCached {
+	if env.app.Locksmith.Options.OnlyCached {
 		t.Error("Expected OnlyCached to be false before credential command")
 	}
 
 	// Pre-seed cache with a credential
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	_ = mc.Set("git/github.com/testuser", locksmith.Secret{
 		Value:     []byte("cached-token"),
 		CreatedAt: time.Now(),
@@ -207,74 +177,58 @@ func TestCredentialCommand_SetsOnlyCached(t *testing.T) {
 	}, locksmith.DefaultCacheTTL)
 
 	// Execute credential get command
-	stdin := "protocol=https\nhost=github.com\nusername=testuser\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"credential", "get"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=github.com\nusername=testuser\n\n")
+	if err := env.exec("credential", "get"); err != nil {
 		t.Fatalf("Failed to execute credential get: %v", err)
 	}
 
 	// Verify OnlyCached is NOT set (we removed this feature)
-	if ls.Options.OnlyCached {
+	if env.app.Locksmith.Options.OnlyCached {
 		t.Error("Expected OnlyCached to remain false (feature removed)")
 	}
 
 	// Verify it returned from cache
-	outStr := outBuf.String()
+	outStr := env.out.String()
 	if !strings.Contains(outStr, "password=cached-token") {
 		t.Errorf("Expected credential to return from cache, got: %q", outStr)
 	}
 }
 
 func TestCredentialStore_DoesNotSetOnlyCached(t *testing.T) {
-	setupTest()
+	env := newTestEnv()
 
 	// Verify OnlyCached starts as false
-	if ls.Options.OnlyCached {
+	if env.app.Locksmith.Options.OnlyCached {
 		t.Error("Expected OnlyCached to be false before credential command")
 	}
 
-	stdin := "protocol=https\nhost=gitlab.com\nusername=storeuser\npassword=storetoken\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetArgs([]string{"credential", "store"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=gitlab.com\nusername=storeuser\npassword=storetoken\n\n")
+	if err := env.exec("credential", "store"); err != nil {
 		t.Fatalf("Failed to execute credential store: %v", err)
 	}
 
 	// Verify OnlyCached was NOT set for 'store' action (it should still be false)
-	if ls.Options.OnlyCached {
+	if env.app.Locksmith.Options.OnlyCached {
 		t.Error("Expected credential STORE command to NOT set OnlyCached=true")
 	}
 }
 
 func TestCredentialGet_CacheMiss_ReturnsEmpty(t *testing.T) {
-	outBuf, _ := setupTest()
-
-	// Don't seed cache - this simulates a cache miss
-	// Without OnlyCached, cache miss falls back to keychain backend
+	env := newTestEnv()
 
 	// Execute credential get for a key that doesn't exist in cache or backend
-	stdin := "protocol=https\nhost=gitlab.com\nusername=nonexistent\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"credential", "get"})
+	env.setIn("protocol=https\nhost=gitlab.com\nusername=nonexistent\n\n")
 
 	// Track backend calls
-	mb := ls.Backend.(*mockBackend)
+	mb := env.app.Locksmith.Backend.(*mockBackend)
 	initialGetCalls := mb.getCalls
 
-	err := rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("credential", "get"); err != nil {
 		t.Fatalf("Failed to execute credential get: %v", err)
 	}
 
 	// Verify OnlyCached was NOT set (feature removed)
-	if ls.Options.OnlyCached {
+	if env.app.Locksmith.Options.OnlyCached {
 		t.Error("Expected OnlyCached to remain false (feature removed)")
 	}
 
@@ -284,7 +238,7 @@ func TestCredentialGet_CacheMiss_ReturnsEmpty(t *testing.T) {
 			mb.getCalls)
 	}
 
-	outStr := outBuf.String()
+	outStr := env.out.String()
 	// Should return empty (no output) because key doesn't exist in backend either
 	if strings.Contains(outStr, "password=") {
 		t.Errorf("Expected empty output when credential doesn't exist, got: %q", outStr)
@@ -299,22 +253,17 @@ func TestCredentialGet_AuditLoggingContract(t *testing.T) {
 	auditFile := filepath.Join(tmpDir, "git_credential_audit.jsonl")
 	t.Setenv("LOCKSMITH_AUDIT_PATH", auditFile)
 
-	outBuf, _ := setupTest()
+	env := newTestEnv()
 
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	_ = mc.Set("git/github.com/auditeduser", locksmith.Secret{
 		Value:     []byte("supersecretpassword"),
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(time.Hour),
 	}, locksmith.DefaultCacheTTL)
 
-	stdin := "protocol=https\nhost=github.com\nusername=auditeduser\n\n"
-	rootCmd.SetIn(strings.NewReader(stdin))
-	rootCmd.SetOut(outBuf)
-	rootCmd.SetArgs([]string{"credential", "get"})
-
-	err := rootCmd.Execute()
-	if err != nil {
+	env.setIn("protocol=https\nhost=github.com\nusername=auditeduser\n\n")
+	if err := env.exec("credential", "get"); err != nil {
 		t.Fatalf("Failed to execute credential get: %v", err)
 	}
 

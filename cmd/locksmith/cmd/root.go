@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/bonjoski/locksmith/v2/pkg/epvp"
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
@@ -22,15 +23,6 @@ const (
 )
 
 const biometricNonInteractiveWhy = "Run 'locksmith step-up --status' or 'locksmith daemon start' (300s amortized lease) over a local TTY; headless/SSH/CI agents should use opaque 'locksmith slice' or MCP 'locksmith_checkout_lease'."
-
-var (
-	ls                  *locksmith.Locksmith
-	cfg                 *locksmith.Config
-	globalBiometricReqs bool
-	nonInteractive      bool
-	showWhy             bool
-	globalQuiet         bool
-)
 
 var (
 	skipVaultRootCmds = map[string]bool{
@@ -55,106 +47,189 @@ func shouldSkipVaultInit(cmd *cobra.Command) bool {
 	}
 	switch cmd.Name() {
 	case "step-up":
-		return stepUpStatus || stepUpRevoke || stepUpVerify != ""
+		status, _ := cmd.Flags().GetBool("status")
+		revoke, _ := cmd.Flags().GetBool("revoke")
+		verify, _ := cmd.Flags().GetString("verify")
+		return status || revoke || verify != ""
 	case "migrate":
-		return migrateDryRun
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		return dryRun
 	default:
 		return false
 	}
 }
 
-var rootCmd = &cobra.Command{
-	Use:           "locksmith",
-	Short:         "A hardware-bound biometric credential manager",
-	Long:          "Locksmith is a hardware-bound biometric credential manager, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server.\n\nSafety tiers & execution cues:\n  • [Agent-Safe: Opaque]   Zero raw secret stdout (`list`, `exists`, `slice`, `doctor`, `daemon`, `mcp`, `agent`)\n  • [Plugin: Raw-Stdout]   Native tool helpers emitting credentials to stdout (`aws-creds`, `kube-token`, `docker-cred`, `credential`)\n  • [Human-Interactive]    Requires developer presence / local TTY or active `locksmith step-up` biometric lease",
-	Example:       "  locksmith doctor --json\n  locksmith exists OPENAI_API_KEY --json\n  locksmith slice OPENAI_API_KEY -- <your-cmd>\n  locksmith migrate .env --dry-run",
-	Version:       locksmith.Version,
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		var (
-			epvpPol    epvp.Policy
-			epvpActive bool
-		)
-		if !isPolicyExemptCobraCmd(cmd) {
-			var envErr error
-			epvpPol, epvpActive, envErr = epvp.LoadFromEnv()
-			if envErr != nil {
-				return newInvalidPolicyFixForward(envErr)
-			}
-			if epvpActive {
-				if err := enforceSecretPolicyForCommand(cmd, args, epvpPol); err != nil {
-					return err
-				}
-			}
+func (a *App) ensureLocksmithInitialized(epvpPol epvp.Policy, epvpActive bool) error {
+	if a.Locksmith != nil {
+		a.Locksmith.Options.RequireBiometrics = a.BiometricReqs && !a.NonInteractive
+		a.Locksmith.Options.OnlyCached = a.NonInteractive
+		a.Locksmith.Options.PromptMessage = a.Config.Auth.PromptMessage
+		a.Locksmith.Config = a.Config
+		if epvpActive {
+			a.Locksmith.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
 		}
-
-		// Read-only diagnostic, dry-run, lease-status, and version commands must never trigger Touch ID or keychain init.
-		if shouldSkipVaultInit(cmd) {
-			return nil
-		}
-
-		// Initialize Config
-		if cfg == nil {
-			var err error
-			cfg, err = locksmith.LoadConfig()
-			if err != nil {
-				return fmt.Errorf("error loading config: %w", err)
-			}
-		}
-
-		globalBiometricReqs = cfg.Auth.RequireBiometrics
-
-		// Initialize Locksmith
-		if ls == nil {
-			if initTestHarnessLocksmith(cfg) {
-				return nil
-			}
-			opts := locksmith.Options{
-				RequireBiometrics: !nonInteractive,
-				OnlyCached:        nonInteractive,
-				PromptMessage:     cfg.Auth.PromptMessage,
-			}
-			var err error
-			ls, err = locksmith.NewWithOptions(opts)
-			if err != nil {
-				if nonInteractive {
-					return &ux.FixForwardError{
-						Tool:           "locksmith",
-						Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
-						Summary:        "Interactive biometric prompt blocked in --non-interactive mode.",
-						RemediationCmd: "locksmith step-up",
-						WhyOneLiner:    biometricNonInteractiveWhy,
-						DeepWhy:        "Headless SSH, CI, and parallel subagent sessions must never block on interactive Touch ID prompts across parallel worktrees. Check lease TTL with `locksmith step-up --status`, start the 300s amortized lease daemon via `locksmith daemon start` on a local TTY, or use opaque `locksmith slice` / MCP `locksmith_checkout_lease`.",
-						References:     []string{"UB-CLI-v2#multi-agent-concurrency"},
-						ExitCode:       82,
-					}
-				}
-				return fmt.Errorf("error initializing locksmith: %w", err)
-			}
-			ls.Config = cfg
-			if epvpActive {
-				ls.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
-			}
-		} else {
-			// Apply config to injected test double
-			ls.Options.RequireBiometrics = globalBiometricReqs && !nonInteractive
-			ls.Options.OnlyCached = nonInteractive
-			ls.Options.PromptMessage = cfg.Auth.PromptMessage
-			ls.Config = cfg
-			if epvpActive {
-				ls.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
-			}
-		}
-
 		return nil
-	},
+	}
+	if a.InitTestHarness != nil && a.InitTestHarness(a) {
+		if epvpActive && a.Locksmith != nil {
+			a.Locksmith.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+		}
+		return nil
+	}
+	opts := locksmith.Options{
+		RequireBiometrics: !a.NonInteractive,
+		OnlyCached:        a.NonInteractive,
+		PromptMessage:     a.Config.Auth.PromptMessage,
+	}
+	var err error
+	a.Locksmith, err = locksmith.NewWithOptions(opts)
+	if err != nil {
+		if a.NonInteractive {
+			return &ux.FixForwardError{
+				Tool:           "locksmith",
+				Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
+				Summary:        "Interactive biometric prompt blocked in --non-interactive mode.",
+				RemediationCmd: "locksmith step-up",
+				WhyOneLiner:    biometricNonInteractiveWhy,
+				DeepWhy:        "Headless SSH, CI, and parallel subagent sessions must never block on interactive Touch ID prompts across parallel worktrees. Check lease TTL with `locksmith step-up --status`, start the 300s amortized lease daemon via `locksmith daemon start` on a local TTY, or use opaque `locksmith slice` / MCP `locksmith_checkout_lease`.",
+				References:     []string{"UB-CLI-v2#multi-agent-concurrency"},
+				ExitCode:       82,
+			}
+		}
+		return fmt.Errorf("error initializing locksmith: %w", err)
+	}
+	a.Locksmith.Config = a.Config
+	if epvpActive {
+		a.Locksmith.Options.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+	}
+	return nil
+}
+
+func (a *App) persistentPreRunE(cmd *cobra.Command, args []string) error {
+	var (
+		epvpPol    epvp.Policy
+		epvpActive bool
+	)
+	if !isPolicyExemptCobraCmd(cmd) {
+		var envErr error
+		epvpPol, epvpActive, envErr = epvp.LoadFromEnv()
+		if envErr != nil {
+			return newInvalidPolicyFixForward(envErr)
+		}
+		if epvpActive {
+			if err := enforceSecretPolicyForCommand(cmd, args, epvpPol); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Read-only diagnostic, dry-run, lease-status, and version commands must never trigger Touch ID or keychain init.
+	if shouldSkipVaultInit(cmd) {
+		return nil
+	}
+
+	if a.Config == nil {
+		var err error
+		a.Config, err = locksmith.LoadConfig()
+		if err != nil {
+			return fmt.Errorf("error loading config: %w", err)
+		}
+	}
+	a.BiometricReqs = a.Config.Auth.RequireBiometrics
+	return a.ensureLocksmithInitialized(epvpPol, epvpActive)
+}
+
+var registerTemplateFuncsOnce sync.Once
+
+// NewRootCmd constructs a self-contained root Cobra command bound to app.
+func NewRootCmd(app *App) *cobra.Command {
+	if app == nil {
+		app = NewApp(locksmith.Version)
+	}
+	if app.Version == "" {
+		app.Version = locksmith.Version
+	}
+
+	registerTemplateFuncsOnce.Do(func() {
+		cobra.AddTemplateFunc("cleanFlagUsages", cleanFlagUsages)
+	})
+
+	root := &cobra.Command{
+		Use:               "locksmith",
+		Short:             "A hardware-bound biometric credential manager",
+		Long:              "Locksmith is a hardware-bound biometric credential manager, sovereign SPIFFE CA, and zero-exposure UB-MCP-v1 server.\n\nSafety tiers & execution cues:\n  • [Agent-Safe: Opaque]   Zero raw secret stdout (`list`, `exists`, `slice`, `doctor`, `daemon`, `mcp`, `agent`)\n  • [Plugin: Raw-Stdout]   Native tool helpers emitting credentials to stdout (`aws-creds`, `kube-token`, `docker-cred`, `credential`)\n  • [Human-Interactive]    Requires developer presence / local TTY or active `locksmith step-up` biometric lease",
+		Example:           "  locksmith doctor --json\n  locksmith exists OPENAI_API_KEY --json\n  locksmith slice OPENAI_API_KEY -- <your-cmd>\n  locksmith migrate .env --dry-run",
+		Version:           app.Version,
+		SilenceUsage:      true,
+		SilenceErrors:     true,
+		PersistentPreRunE: app.persistentPreRunE,
+	}
+
+	root.SetUsageTemplate(cleanUsageTemplate)
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return &ux.FixForwardError{
+			Tool:           "locksmith",
+			Code:           "ERR_INVALID_USAGE",
+			Summary:        err.Error(),
+			RemediationCmd: fmt.Sprintf("%s --help", cmd.CommandPath()),
+			WhyOneLiner:    "Run the command with --help to inspect valid flags and usage.",
+			ExitCode:       2,
+		}
+	})
+
+	root.AddGroup(
+		&cobra.Group{ID: GroupCoreSecrets, Title: "Core Secrets"},
+		&cobra.Group{ID: GroupExecution, Title: "Execution & Injection"},
+		&cobra.Group{ID: GroupPlugins, Title: "Workstation Plugins"},
+		&cobra.Group{ID: GroupIdentity, Title: "Identity, CA & Leases"},
+		&cobra.Group{ID: GroupDiagnostics, Title: "Agent MCP, UI & Diagnostics"},
+	)
+
+	root.PersistentFlags().BoolVar(&app.JSONOutput, "json", false, "Emit machine-readable JSON output")
+	root.PersistentFlags().BoolVarP(&app.Quiet, "quiet", "q", false, "Suppress non-essential informational output")
+	root.PersistentFlags().BoolVar(&app.NonInteractive, "non-interactive", false, "Prevent interactive prompts; exit 82 if authentication required")
+	root.PersistentFlags().BoolVar(&app.ShowWhy, "why", false, "Show progressive disclosure explanation, threat model, and references")
+
+	root.AddCommand(
+		newAddCmd(app),
+		newAgentCmd(app),
+		newAWSCredsCmd(app),
+		newCACmd(app),
+		newCockpitCmd(app),
+		newCredentialCmd(app),
+		newDaemonCmd(app),
+		newDeleteCmd(app),
+		newDockerBuildCmd(app),
+		newDockerCredCmd(app),
+		newDoctorCmd(app),
+		newEnvCmd(app),
+		newExecCmd(app),
+		newExistsCmd(app),
+		newGetCmd(app),
+		newGitSignCmd(app),
+		newIntegrationsCmd(app),
+		newKubeTokenCmd(app),
+		newListCmd(app),
+		newMCPCmd(app),
+		newMigrateCmd(app),
+		newPinentryCmd(app),
+		newPolicyCmd(app),
+		newRotateCmd(app),
+		newRunCmd(app),
+		newSignAssertionCmd(app),
+		newSliceCmd(app),
+		newStepUpCmd(app),
+		newTokenCmd(app),
+		newVersionCmd(app),
+	)
+
+	return root
 }
 
 func Execute(v string) {
-	if v != "" {
-		rootCmd.Version = v
-	}
+	app := NewApp(v)
+	root := NewRootCmd(app)
+
 	// If run as git-credential-locksmith, insert "credential" subcommand argument
 	if filepath.Base(os.Args[0]) == "git-credential-locksmith" {
 		if len(os.Args) < 2 || os.Args[1] != "credential" {
@@ -174,20 +249,20 @@ func Execute(v string) {
 		}
 	}
 	if err := startupPolicyPreflight(os.Args[1:]); err != nil {
-		asJSON := jsonOutput || hasJSONFlag(os.Args[1:])
-		code := ux.RenderError(rootCmd.ErrOrStderr(), err, ux.RenderErrorOptions{
+		asJSON := app.JSONOutput || hasJSONFlag(os.Args[1:])
+		code := ux.RenderError(root.ErrOrStderr(), err, ux.RenderErrorOptions{
 			AsJSON:  asJSON,
-			ShowWhy: showWhy,
-			Quiet:   globalQuiet,
+			ShowWhy: app.ShowWhy,
+			Quiet:   app.Quiet,
 		})
 		os.Exit(code)
 	}
-	if err := rootCmd.Execute(); err != nil {
-		asJSON := jsonOutput || hasJSONFlag(os.Args[1:])
-		code := ux.RenderError(rootCmd.ErrOrStderr(), err, ux.RenderErrorOptions{
+	if err := root.Execute(); err != nil {
+		asJSON := app.JSONOutput || hasJSONFlag(os.Args[1:])
+		code := ux.RenderError(root.ErrOrStderr(), err, ux.RenderErrorOptions{
 			AsJSON:  asJSON,
-			ShowWhy: showWhy,
-			Quiet:   globalQuiet,
+			ShowWhy: app.ShowWhy,
+			Quiet:   app.Quiet,
 		})
 		os.Exit(code)
 	}
@@ -288,54 +363,25 @@ Additional help topics:{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
 Use "{{.CommandPath}} [command] --help" for more information about a command.{{end}}
 `
 
-var versionCmd = &cobra.Command{
-	Use:     "version",
-	GroupID: GroupDiagnostics,
-	Short:   "[Agent-Safe: Opaque] Print locksmith version and build provenance",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		info := locksmith.GetVersionInfo(rootCmd.Version)
-		if jsonOutput {
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			return enc.Encode(info)
-		}
-		if globalQuiet {
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), info.Version)
+func newVersionCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:     "version",
+		GroupID: GroupDiagnostics,
+		Short:   "[Agent-Safe: Opaque] Print locksmith version and build provenance",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			info := locksmith.GetVersionInfo(app.Version)
+			if app.JSONOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+			if app.Quiet {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), info.Version)
+				return err
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "locksmith version %s\n", info.Version)
 			return err
-		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "locksmith version %s\n", info.Version)
-		return err
-	},
-}
-
-func init() {
-	cobra.AddTemplateFunc("cleanFlagUsages", cleanFlagUsages)
-	rootCmd.SetUsageTemplate(cleanUsageTemplate)
-
-	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return &ux.FixForwardError{
-			Tool:           "locksmith",
-			Code:           "ERR_INVALID_USAGE",
-			Summary:        err.Error(),
-			RemediationCmd: fmt.Sprintf("%s --help", cmd.CommandPath()),
-			WhyOneLiner:    "Run the command with --help to inspect valid flags and usage.",
-			ExitCode:       2,
-		}
-	})
-
-	rootCmd.AddGroup(
-		&cobra.Group{ID: GroupCoreSecrets, Title: "Core Secrets"},
-		&cobra.Group{ID: GroupExecution, Title: "Execution & Injection"},
-		&cobra.Group{ID: GroupPlugins, Title: "Workstation Plugins"},
-		&cobra.Group{ID: GroupIdentity, Title: "Identity, CA & Leases"},
-		&cobra.Group{ID: GroupDiagnostics, Title: "Agent MCP, UI & Diagnostics"},
-	)
-
-	rootCmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Emit machine-readable JSON output")
-	rootCmd.PersistentFlags().BoolVarP(&globalQuiet, "quiet", "q", false, "Suppress non-essential informational output")
-	rootCmd.PersistentFlags().BoolVar(&nonInteractive, "non-interactive", false, "Prevent interactive prompts; exit 82 if authentication required")
-	rootCmd.PersistentFlags().BoolVar(&showWhy, "why", false, "Show progressive disclosure explanation, threat model, and references")
-
-	rootCmd.AddCommand(versionCmd)
+		},
+	}
 }

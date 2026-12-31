@@ -21,8 +21,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var mcpAllowRawAgentSecrets bool
-
 // MCPServerOptions controls security posture and daemon routing for the Locksmith MCP server.
 type MCPServerOptions struct {
 	AllowRawAgentSecrets bool
@@ -30,59 +28,64 @@ type MCPServerOptions struct {
 	Policy               *epvp.Policy
 }
 
-var mcpCmd = &cobra.Command{
-	Use:     "mcp",
-	GroupID: GroupDiagnostics,
-	Short:   "[Agent-Safe: Opaque] Start Locksmith as a zero-exposure UB-MCP-v1 server",
-	Long: `Start Locksmith as a Model Context Protocol (MCP) server over stdio.
+func newMCPCmd(_ *App) *cobra.Command {
+	var allowRawAgentSecrets bool
+	cmd := &cobra.Command{
+		Use:     "mcp",
+		GroupID: GroupDiagnostics,
+		Short:   "[Agent-Safe: Opaque] Start Locksmith as a zero-exposure UB-MCP-v1 server",
+		Long: `Start Locksmith as a Model Context Protocol (MCP) server over stdio.
 Autonomous agents receive opaque ephemeral lease handles (locksmith_checkout_lease)
 rather than raw plaintext secrets. Raw secret retrieval (locksmith_get_secret) is
 disabled by default unless --allow-raw-agent-secrets is explicitly passed.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
-		if envErr != nil {
-			return newInvalidPolicyFixForward(envErr)
-		}
-		if epvpActive && !epvpPol.MCPEnabled {
-			return newPolicyBlockFixForward("LOCKSMITH_POLICY_MCP_DISABLED", &epvp.PolicyError{
-				Field:   "mcp_enabled",
-				Code:    "POLICY_BLOCK",
-				Message: "Locksmith MCP server is disabled by mcp_enabled=false policy",
-			}, "BONJOSKI_POLICY_LOCKSMITH disables MCP server execution.")
-		}
+		RunE: func(cmd *cobra.Command, args []string) error {
+			epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
+			if envErr != nil {
+				return newInvalidPolicyFixForward(envErr)
+			}
+			if epvpActive && !epvpPol.MCPEnabled {
+				return newPolicyBlockFixForward("LOCKSMITH_POLICY_MCP_DISABLED", &epvp.PolicyError{
+					Field:   "mcp_enabled",
+					Code:    "POLICY_BLOCK",
+					Message: "Locksmith MCP server is disabled by mcp_enabled=false policy",
+				}, "BONJOSKI_POLICY_LOCKSMITH disables MCP server execution.")
+			}
 
-		// 1. Initialize Locksmith with strict security
-		opts := locksmith.Options{
-			RequireBiometrics: true,
-			PromptMessage:     "AI is requesting access to '%s'. Touch ID to permit.",
-			BypassCache:       true,
-			AuditIdentity:     "mcp:tools",
-		}
-		if epvpActive {
-			opts.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
-		}
-		lsMcp, err := locksmith.NewWithOptions(opts)
-		if err != nil {
-			return fmt.Errorf("failed to initialize locksmith: %w", err)
-		}
+			// 1. Initialize Locksmith with strict security
+			opts := locksmith.Options{
+				RequireBiometrics: true,
+				PromptMessage:     "AI is requesting access to '%s'. Touch ID to permit.",
+				BypassCache:       true,
+				AuditIdentity:     "mcp:tools",
+			}
+			if epvpActive {
+				opts.SecretNameChecker = makeSecretPolicyChecker(epvpPol)
+			}
+			lsMcp, err := locksmith.NewWithOptions(opts)
+			if err != nil {
+				return fmt.Errorf("failed to initialize locksmith: %w", err)
+			}
 
-		// 2. Initialize and Run MCP Server with tracked LeaseManager.
-		// If a resident locksmith daemon socket is reachable, route opaque lease minting
-		// through it so airlock_exec / aegisbox_exec can redeem the lease_id over UDS.
-		mcpOpts := MCPServerOptions{
-			AllowRawAgentSecrets: mcpAllowRawAgentSecrets,
-			DaemonSocketPath:     detectReachableDaemonSocket(),
-		}
-		if epvpActive {
-			mcpOpts.Policy = &epvpPol
-		}
-		server, lm := newMCPServerWithOptions(lsMcp, mcpOpts)
-		defer func() {
-			_ = lm.Close()
-		}()
-		transport := &mcp.StdioTransport{}
-		return server.Run(context.Background(), transport)
-	},
+			// 2. Initialize and Run MCP Server with tracked LeaseManager.
+			// If a resident locksmith daemon socket is reachable, route opaque lease minting
+			// through it so airlock_exec / aegisbox_exec can redeem the lease_id over UDS.
+			mcpOpts := MCPServerOptions{
+				AllowRawAgentSecrets: allowRawAgentSecrets,
+				DaemonSocketPath:     detectReachableDaemonSocket(),
+			}
+			if epvpActive {
+				mcpOpts.Policy = &epvpPol
+			}
+			server, lm := newMCPServerWithOptions(lsMcp, mcpOpts)
+			defer func() {
+				_ = lm.Close()
+			}()
+			transport := &mcp.StdioTransport{}
+			return server.Run(context.Background(), transport)
+		},
+	}
+	cmd.Flags().BoolVar(&allowRawAgentSecrets, "allow-raw-agent-secrets", false, "Allow locksmith_get_secret to return plaintext secrets over MCP (disabled by default for zero-exposure agent workflows)")
+	return cmd
 }
 
 func detectReachableDaemonSocket() string {
@@ -578,9 +581,4 @@ func normalizeLeaseTTL(ttlSec int) int {
 		return 60
 	}
 	return ttlSec
-}
-
-func init() {
-	mcpCmd.Flags().BoolVar(&mcpAllowRawAgentSecrets, "allow-raw-agent-secrets", false, "Allow locksmith_get_secret to return plaintext secrets over MCP (disabled by default for zero-exposure agent workflows)")
-	rootCmd.AddCommand(mcpCmd)
 }

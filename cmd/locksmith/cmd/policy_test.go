@@ -14,7 +14,7 @@ import (
 )
 
 func TestPolicyCmd_SkipsVaultInitZeroBiometrics(t *testing.T) {
-	pCmd := newPolicyCmd()
+	pCmd := newPolicyCmd(NewApp(""))
 	if !shouldSkipVaultInit(pCmd) {
 		t.Fatalf("locksmith policy must skip vault init (zero Touch ID)")
 	}
@@ -132,7 +132,10 @@ func TestCLI_BehavioralPolicyEnforcement(t *testing.T) {
 
 func testBehavioralGetDisallowedPrefix(t *testing.T) {
 	t.Setenv("BONJOSKI_POLICY_LOCKSMITH", `{"biometric_required":true,"max_lease_duration_minutes":15,"disallowed_secret_prefixes":["ROOT_","PROD_MASTER_"]}`)
-	err := rootCmd.PersistentPreRunE(getCmd, []string{"ROOT_DB_PASSWORD"})
+	app := NewApp("")
+	root := NewRootCmd(app)
+	getCmd, _, _ := root.Find([]string{"get"})
+	err := root.PersistentPreRunE(getCmd, []string{"ROOT_DB_PASSWORD"})
 	if err == nil {
 		t.Fatalf("expected disallowed prefix rejection")
 	}
@@ -178,11 +181,9 @@ func testBehavioralMCPPolicy(t *testing.T) {
 
 func testBehavioralRunSliceAndCA(t *testing.T) {
 	t.Setenv("BONJOSKI_POLICY_LOCKSMITH", `{"biometric_required":true,"max_lease_duration_minutes":15,"disallowed_secret_prefixes":["ROOT_"],"max_cert_ttl_hours":1}`)
-	prevSlice := sliceKey
-	defer func() {
-		sliceKey = prevSlice
-		_ = runCmd.Flags().Set("slice", "")
-	}()
+	app := NewApp("")
+	root := NewRootCmd(app)
+	runCmd, _, _ := root.Find([]string{"run"})
 	if err := runCmd.Flags().Parse([]string{"--slice", "ROOT_DB_PASSWORD", "--", "/bin/echo", "ok"}); err != nil {
 		t.Fatalf("parse run --slice flags: %v", err)
 	}
@@ -196,17 +197,20 @@ func testBehavioralRunSliceAndCA(t *testing.T) {
 	if err := enforceSecretPolicyForCommand(runCmd, runCmd.Flags().Args(), pol); err == nil {
 		t.Fatalf("expected run --slice ROOT_DB_PASSWORD -- ... blocked by enforceSecretPolicyForCommand")
 	}
-	if isPolicyExemptCobraCmd(integrationsDoctorCmd) {
+	intDoctorCmd, _, _ := root.Find([]string{"integrations", "doctor"})
+	if isPolicyExemptCobraCmd(intDoctorCmd) {
 		t.Fatalf("nested integrations doctor must NOT be policy-exempt")
 	}
-	prevDays, prevSpiffe := caDays, caSpiffeID
-	defer func() { caDays, caSpiffeID = prevDays, prevSpiffe }()
-	caSpiffeID = ""
-	caDays = 0
+	caIssueCmd, _, _ := root.Find([]string{"ca", "issue"})
+	if err := caIssueCmd.Flags().Set("days", "0"); err != nil {
+		t.Fatalf("set --days 0: %v", err)
+	}
 	if err := caIssueCmd.RunE(caIssueCmd, nil); err == nil {
 		t.Fatalf("expected ca issue --days 0 rejected under max_cert_ttl_hours: 1")
 	}
-	caDays = 200000
+	if err := caIssueCmd.Flags().Set("days", "200000"); err != nil {
+		t.Fatalf("set --days 200000: %v", err)
+	}
 	if err := caIssueCmd.RunE(caIssueCmd, nil); err == nil {
 		t.Fatalf("expected ca issue --days 200000 overflow rejected under max_cert_ttl_hours: 1")
 	}

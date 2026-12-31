@@ -15,53 +15,54 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	cockpitDetach bool
-)
-
-var cockpitCmd = &cobra.Command{
-	Use:     "cockpit",
-	GroupID: GroupDiagnostics,
-	Short:   "[Human-Interactive] Launch the Locksmith Cockpit desktop application",
-	Long: `Launches the Locksmith Cockpit biometric credential control plane.
+func newCockpitCmd(_ *App) *cobra.Command {
+	var detach bool
+	cmd := &cobra.Command{
+		Use:     "cockpit",
+		GroupID: GroupDiagnostics,
+		Short:   "[Human-Interactive] Launch the Locksmith Cockpit desktop application",
+		Long: `Launches the Locksmith Cockpit biometric credential control plane.
 Looks for locksmith-cockpit on PATH, standard application directories,
 or adjacent to the locksmith binary.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cockpitPath, err := findCockpitBinary()
-		if err != nil {
-			return err
-		}
-
-		baseCtx := cmd.Context()
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		var execCtx context.Context
-		if cockpitDetach {
-			// Detached cockpit must outlive the launcher CLI; do not cancel when cmd exits.
-			execCtx = context.WithoutCancel(baseCtx)
-		} else {
-			var stop context.CancelFunc
-			execCtx, stop = signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
-			defer stop()
-		}
-
-		c := exec.CommandContext(execCtx, cockpitPath, args...)
-		configureCmdLifecycle(c, 5*time.Second)
-		c.Stdout = os.Stdout
-		c.Stderr = os.Stderr
-		c.Stdin = os.Stdin
-
-		if cockpitDetach {
-			if err := c.Start(); err != nil {
-				return fmt.Errorf("failed to start locksmith-cockpit: %w", err)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cockpitPath, err := findCockpitBinary()
+			if err != nil {
+				return err
 			}
-			fmt.Printf("Started Locksmith Cockpit (PID %d)\n", c.Process.Pid)
-			return nil
-		}
 
-		return c.Run()
-	},
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			var execCtx context.Context
+			if detach {
+				// Detached cockpit must outlive the launcher CLI; do not cancel when cmd exits.
+				execCtx = context.WithoutCancel(baseCtx)
+			} else {
+				var stop context.CancelFunc
+				execCtx, stop = signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
+				defer stop()
+			}
+
+			c := exec.CommandContext(execCtx, cockpitPath, args...)
+			configureCmdLifecycle(c, 5*time.Second)
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			c.Stdin = os.Stdin
+
+			if detach {
+				if err := c.Start(); err != nil {
+					return fmt.Errorf("failed to start locksmith-cockpit: %w", err)
+				}
+				fmt.Printf("Started Locksmith Cockpit (PID %d)\n", c.Process.Pid)
+				return nil
+			}
+
+			return c.Run()
+		},
+	}
+	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "Run Locksmith Cockpit detached in the background")
+	return cmd
 }
 
 func findCockpitBinary() (string, error) {
@@ -120,11 +121,6 @@ func findCockpitBinary() (string, error) {
 	}
 
 	return "", fmt.Errorf("locksmith-cockpit not found on PATH or in /Applications.\nInstall via 'brew install bonjoski/tap/locksmith' or run 'make cockpit' in the development repository")
-}
-
-func init() {
-	cockpitCmd.Flags().BoolVarP(&cockpitDetach, "detach", "d", false, "Run Locksmith Cockpit detached in the background")
-	rootCmd.AddCommand(cockpitCmd)
 }
 
 func configureCmdLifecycle(cmd *exec.Cmd, waitDelay time.Duration) {

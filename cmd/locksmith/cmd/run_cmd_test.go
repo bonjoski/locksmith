@@ -11,36 +11,27 @@ import (
 )
 
 func TestRunCommandArgs(t *testing.T) {
-	_, _ = setupTest()
-
-	// 1. Test running with no arguments (should fail)
-	rootCmd.SetArgs([]string{"run"})
-	err := rootCmd.Execute()
-	if err == nil {
+	env := newTestEnv()
+	if err := env.exec("run"); err == nil {
 		t.Error("Expected error when running without command arguments, got nil")
 	}
 }
 
 func TestRunCommandSuccess(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 
-	// Mock exitFunc to capture the exit code
 	var capturedExitCode int
-	originalExitFunc := exitFunc
-	exitFunc = func(code int) {
+	env.app.ExitFunc = func(code int) {
 		capturedExitCode = code
 	}
-	defer func() { exitFunc = originalExitFunc }()
 
-	// Add a dummy secret
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	mc.secrets["test/key"] = locksmith.Secret{
 		Value:     []byte("my-secret-val"),
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
 
-	// We also need to seed the backend mock in case of a cache miss (setupTest resets this)
 	mb := &mockRunBackend{
 		secrets: make(map[string][]byte),
 	}
@@ -51,13 +42,11 @@ func TestRunCommandSuccess(t *testing.T) {
 	}
 	secData, _ := json.Marshal(sec)
 	mb.secrets["test/key"] = secData
-	ls.Backend = mb
+	env.app.Locksmith.Backend = mb
 
-	// Set an environment variable with locksmith prefix
 	os.Setenv("TEST_RUN_VAR", "locksmith://test/key")
 	defer os.Unsetenv("TEST_RUN_VAR")
 
-	// Create a temporary env file
 	tmpDir, err := os.MkdirTemp("", "locksmith-run-test-*")
 	if err != nil {
 		t.Fatalf("Failed to create tmp dir: %v", err)
@@ -70,11 +59,7 @@ func TestRunCommandSuccess(t *testing.T) {
 		t.Fatalf("Failed to write env file: %v", err)
 	}
 
-	// Execute 'locksmith run --env-file <path> -- true' (or 'true' depending on platform)
-	// 'true' exists on macOS and Linux.
-	rootCmd.SetArgs([]string{"run", "--env-file", envPath, "--", "true"})
-	err = rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("run", "--env-file", envPath, "--", "true"); err != nil {
 		t.Fatalf("run command execution failed: %v", err)
 	}
 

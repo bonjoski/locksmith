@@ -10,13 +10,13 @@ import (
 	"github.com/bonjoski/locksmith/v2/pkg/locksmith"
 )
 
-func seedTestSecret(key, val string) {
+func seedTestSecret(env *testEnv, key, val string) {
 	sec := locksmith.Secret{
 		Value:     []byte(val),
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
-	mc := ls.Cache.(*mockCache)
+	mc := env.app.Locksmith.Cache.(*mockCache)
 	mc.secrets[key] = sec
 
 	secData, _ := json.Marshal(sec)
@@ -25,7 +25,7 @@ func seedTestSecret(key, val string) {
 			key: secData,
 		},
 	}
-	ls.Backend = mb
+	env.app.Locksmith.Backend = mb
 }
 
 func TestRunCommandWithSliceFlag(t *testing.T) {
@@ -36,16 +36,13 @@ func TestRunCommandWithSliceFlag(t *testing.T) {
 		t.Skip("python3 not available, skipping")
 	}
 
-	_, _ = setupTest()
-
+	env := newTestEnv()
 	var capturedExitCode int
-	originalExitFunc := exitFunc
-	exitFunc = func(code int) {
+	env.app.ExitFunc = func(code int) {
 		capturedExitCode = code
 	}
-	defer func() { exitFunc = originalExitFunc }()
 
-	seedTestSecret("service/api_token", "super_secret_slice_token_123")
+	seedTestSecret(env, "service/api_token", "super_secret_slice_token_123")
 
 	pyScript := `
 import os, sys
@@ -58,9 +55,7 @@ with os.fdopen(fd) as f:
 sys.exit(0)
 `
 
-	rootCmd.SetArgs([]string{"run", "--slice", "service/api_token", "--", "python3", "-c", pyScript})
-	err := rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("run", "--slice", "service/api_token", "--", "python3", "-c", pyScript); err != nil {
 		t.Fatalf("run --slice failed: %v", err)
 	}
 
@@ -77,16 +72,13 @@ func TestSliceSubcommand(t *testing.T) {
 		t.Skip("python3 not available, skipping")
 	}
 
-	_, _ = setupTest()
-
+	env := newTestEnv()
 	var capturedExitCode int
-	originalExitFunc := exitFunc
-	exitFunc = func(code int) {
+	env.app.ExitFunc = func(code int) {
 		capturedExitCode = code
 	}
-	defer func() { exitFunc = originalExitFunc }()
 
-	seedTestSecret("database/staging_pass", "p@ssword_from_slice_cmd")
+	seedTestSecret(env, "database/staging_pass", "p@ssword_from_slice_cmd")
 
 	pyScript := `
 import os, sys
@@ -99,9 +91,7 @@ with os.fdopen(fd) as f:
 sys.exit(0)
 `
 
-	rootCmd.SetArgs([]string{"slice", "database/staging_pass", "--", "python3", "-c", pyScript})
-	err := rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("slice", "database/staging_pass", "--", "python3", "-c", pyScript); err != nil {
 		t.Fatalf("slice subcommand failed: %v", err)
 	}
 

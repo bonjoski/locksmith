@@ -21,16 +21,15 @@ import (
 
 func execRootJSON[T any](t *testing.T, args []string) (T, string, string) {
 	t.Helper()
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs(args)
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("command %v failed: %v (stderr=%s)", args, err, errBuf.String())
+	env := newTestEnv()
+	if err := env.exec(args...); err != nil {
+		t.Fatalf("command %v failed: %v (stderr=%s)", args, err, env.err.String())
 	}
 	var out T
-	if err := json.Unmarshal(outBuf.Bytes(), &out); err != nil {
-		t.Fatalf("unmarshal %v JSON: %v (raw=%s)", args, err, outBuf.String())
+	if err := json.Unmarshal(env.out.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal %v JSON: %v (raw=%s)", args, err, env.out.String())
 	}
-	return out, outBuf.String(), errBuf.String()
+	return out, env.out.String(), env.err.String()
 }
 
 func assertNoSecretLeak(t *testing.T, label, combined string, canaries ...string) {
@@ -44,14 +43,13 @@ func assertNoSecretLeak(t *testing.T, label, combined string, canaries ...string
 
 func verifyMigrateDryRunHuman(t *testing.T, ws, canary string) {
 	t.Helper()
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"migrate", ".env", "--dir", ws, "--project", "dry-app", "--dry-run"})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("migrate --dry-run failed: %v (stderr=%s)", err, errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("migrate", ".env", "--dir", ws, "--project", "dry-app", "--dry-run"); err != nil {
+		t.Fatalf("migrate --dry-run failed: %v (stderr=%s)", err, env.err.String())
 	}
-	assertNoSecretLeak(t, "migrate --dry-run", outBuf.String()+errBuf.String(), canary, "super-secret-db-canary-42")
-	if !strings.Contains(outBuf.String(), "OPENAI_API_KEY") || !strings.Contains(outBuf.String(), "project/dry-app/OPENAI_API_KEY") {
-		t.Fatalf("expected planned key and target path in dry-run output, got:\n%s", outBuf.String())
+	assertNoSecretLeak(t, "migrate --dry-run", env.out.String()+env.err.String(), canary, "super-secret-db-canary-42")
+	if !strings.Contains(env.out.String(), "OPENAI_API_KEY") || !strings.Contains(env.out.String(), "project/dry-app/OPENAI_API_KEY") {
+		t.Fatalf("expected planned key and target path in dry-run output, got:\n%s", env.out.String())
 	}
 }
 
@@ -104,14 +102,13 @@ func TestAdversarial_MigrateDryRunRejectsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"migrate", ".env", "--dir", ws, "--dry-run", "--json"})
-	err := rootCmd.Execute()
+	env := newTestEnv()
+	err := env.exec("migrate", ".env", "--dir", ws, "--dry-run", "--json")
 	var ffe *ux.FixForwardError
 	if !errors.As(err, &ffe) || ffe.Code != "LOCKSMITH_SYMLINK_REJECTED" {
-		t.Fatalf("expected LOCKSMITH_SYMLINK_REJECTED in dry-run, got %T %v (out=%s err=%s)", err, err, outBuf.String(), errBuf.String())
+		t.Fatalf("expected LOCKSMITH_SYMLINK_REJECTED in dry-run, got %T %v (out=%s err=%s)", err, err, env.out.String(), env.err.String())
 	}
-	assertNoSecretLeak(t, "symlink dry-run", outBuf.String()+errBuf.String(), "secret-victim-value")
+	assertNoSecretLeak(t, "symlink dry-run", env.out.String()+env.err.String(), "secret-victim-value")
 }
 
 type failingVerifyStore struct {
@@ -224,19 +221,17 @@ func verifyDaemonHealthAndLiveGC(t *testing.T, sockPath string) {
 
 func verifyStepUpRevokeAndDaemonStop(t *testing.T, sockPath string, done <-chan error) {
 	t.Helper()
-	_, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"step-up", "--revoke", "--json", "--socket", sockPath})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("step-up --revoke failed: %v (stderr=%s)", err, errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("step-up", "--revoke", "--json", "--socket", sockPath); err != nil {
+		t.Fatalf("step-up --revoke failed: %v (stderr=%s)", err, env.err.String())
 	}
 	if afterRevoke := locksmith.ProbeLeaseStatus(sockPath); afterRevoke.ActiveLease || afterRevoke.RemainingSec != 0 {
 		t.Fatalf("expected active lease cleared after --revoke, got: %+v", afterRevoke)
 	}
 
-	_, errBuf = setupTest()
-	rootCmd.SetArgs([]string{"daemon", "stop", "--json", "--socket", sockPath})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("daemon stop failed: %v (stderr=%s)", err, errBuf.String())
+	env = newTestEnv()
+	if err := env.exec("daemon", "stop", "--json", "--socket", sockPath); err != nil {
+		t.Fatalf("daemon stop failed: %v (stderr=%s)", err, env.err.String())
 	}
 	select {
 	case srvErr := <-done:
@@ -392,9 +387,8 @@ func TestAdversarial_HeadlessNonInteractiveN8LatencyAndSkippedTruth(t *testing.T
 
 func verifyUnknownFlagCalmFixForward(t *testing.T) {
 	t.Helper()
-	_, _ = setupTest()
-	rootCmd.SetArgs([]string{"--definitely-not-a-flag"})
-	err := rootCmd.Execute()
+	env := newTestEnv()
+	err := env.exec("--definitely-not-a-flag")
 	var ffe *ux.FixForwardError
 	if !errors.As(err, &ffe) || ffe.ExitCode != 2 {
 		t.Fatalf("expected exit-2 FixForwardError for unknown flag, got %T %v", err, err)
@@ -418,12 +412,11 @@ func verifyUnknownFlagCalmFixForward(t *testing.T) {
 
 func verifyGroupedCleanHelp(t *testing.T) {
 	t.Helper()
-	outBuf, _ := setupTest()
-	rootCmd.SetArgs([]string{"--help"})
-	if err := rootCmd.Execute(); err != nil {
+	env := newTestEnv()
+	if err := env.exec("--help"); err != nil {
 		t.Fatalf("--help failed: %v", err)
 	}
-	helpText := outBuf.String()
+	helpText := env.out.String()
 	for _, want := range []string{
 		"Core Secrets:", "Execution & Injection:", "Workstation Plugins:",
 		"Identity, CA & Leases:", "Agent MCP, UI & Diagnostics:",
@@ -440,8 +433,9 @@ func verifyGroupedCleanHelp(t *testing.T) {
 
 func verifyAliasesAndVersionJSON(t *testing.T) {
 	t.Helper()
+	root := NewRootCmd(NewApp(""))
 	for alias, canonical := range map[string]string{"ls": "list", "rm": "delete"} {
-		found, _, findErr := rootCmd.Find([]string{alias})
+		found, _, findErr := root.Find([]string{alias})
 		if findErr != nil || found == nil || found.Name() != canonical {
 			t.Fatalf("expected alias %q to resolve to %q, got %v (err=%v)", alias, canonical, found, findErr)
 		}
@@ -478,13 +472,14 @@ func TestAdversarial_DoctorWorkstationV1JSONContract(t *testing.T) {
 		t.Fatalf("unexpected v1 workstation doctor payload: %+v", v1)
 	}
 
-	// Verify resetDoctorFlags clears --workstation Changed state without manual intervention
+	// Fresh root command has clean --workstation Changed state without manual reset.
 	v2, _, _ := execRootJSON[locksmith.DoctorReport](t, []string{"--non-interactive", "doctor", "--json", "--home", cleanHome})
 	if v2.SchemaVersion != locksmith.DoctorSchemaVersion || !v2.Healthy || len(v2.Checks) < 9 {
 		t.Fatalf("unexpected v2 doctor payload: %+v", v2)
 	}
 
-	found, _, findErr := rootCmd.Find([]string{"daemon", "start"})
+	root := NewRootCmd(NewApp(""))
+	found, _, findErr := root.Find([]string{"daemon", "start"})
 	if findErr != nil || found == nil || found.Name() != "start" {
 		t.Fatalf("expected 'locksmith daemon start' to resolve, got %v (err=%v)", found, findErr)
 	}

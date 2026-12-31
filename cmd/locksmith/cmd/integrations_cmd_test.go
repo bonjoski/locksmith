@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,17 +10,15 @@ import (
 )
 
 func TestIntegrationsDoctorTooManyArgs(t *testing.T) {
-	_, _ = setupTest()
-	rootCmd.SetArgs([]string{"integrations", "doctor", "gh", "extra"})
-	if err := rootCmd.Execute(); err == nil {
+	env := newTestEnv()
+	if err := env.exec("integrations", "doctor", "gh", "extra"); err == nil {
 		t.Fatal("expected integrations doctor to reject too many args")
 	}
 }
 
 func TestIntegrationsScrubTooManyArgs(t *testing.T) {
-	_, _ = setupTest()
-	rootCmd.SetArgs([]string{"integrations", "scrub", "gh", "extra"})
-	if err := rootCmd.Execute(); err == nil {
+	env := newTestEnv()
+	if err := env.exec("integrations", "scrub", "gh", "extra"); err == nil {
 		t.Fatal("expected integrations scrub to reject too many args")
 	}
 }
@@ -206,21 +203,19 @@ func TestParseSimpleKVLine(t *testing.T) {
 }
 
 func TestIntegrationsAliasesTooManyArgs(t *testing.T) {
-	_, _ = setupTest()
-	rootCmd.SetArgs([]string{"integrations", "aliases", "gh", "extra"})
-	if err := rootCmd.Execute(); err == nil {
+	env := newTestEnv()
+	if err := env.exec("integrations", "aliases", "gh", "extra"); err == nil {
 		t.Fatal("expected integrations aliases to reject too many args")
 	}
 }
 
 func TestIntegrationsAliasesAllShowsMissingAndBuiltIn(t *testing.T) {
-	outBuf, _ := setupTest()
-	rootCmd.SetArgs([]string{"integrations", "aliases", "all"})
-	if err := rootCmd.Execute(); err != nil {
+	env := newTestEnv()
+	if err := env.exec("integrations", "aliases", "all"); err != nil {
 		t.Fatalf("integrations aliases all failed: %v", err)
 	}
 
-	out := outBuf.String()
+	out := env.out.String()
 	if !strings.Contains(out, "gh: built-in") {
 		t.Fatalf("expected gh built-in alias output, got: %s", out)
 	}
@@ -230,38 +225,33 @@ func TestIntegrationsAliasesAllShowsMissingAndBuiltIn(t *testing.T) {
 	if !strings.Contains(out, "acli: built-in") {
 		t.Fatalf("expected acli built-in alias output, got: %s", out)
 	}
-
-	// Reset output for other tests defensively.
-	rootCmd.SetOut(new(bytes.Buffer))
 }
 
 func TestIntegrationsAliasesShellFlag(t *testing.T) {
-	outBuf, _ := setupTest()
-	rootCmd.SetArgs([]string{"integrations", "aliases", "gh", "--shell", "powershell"})
-	if err := rootCmd.Execute(); err != nil {
+	env := newTestEnv()
+	if err := env.exec("integrations", "aliases", "gh", "--shell", "powershell"); err != nil {
 		t.Fatalf("integrations aliases --shell powershell failed: %v", err)
 	}
 
-	out := outBuf.String()
+	out := env.out.String()
 	if !strings.Contains(out, "function global:gh") {
 		t.Fatalf("expected powershell alias output, got: %s", out)
 	}
 }
 
 func TestIntegrationsDoctorWithCustomPathFlag(t *testing.T) {
-	outBuf, _ := setupTest()
+	env := newTestEnv()
 
 	customFile := filepath.Join(t.TempDir(), "ai.env")
 	if err := os.WriteFile(customFile, []byte("OPENAI_API_KEY=sk-openai-flag\n"), 0600); err != nil {
 		t.Fatalf("failed to write custom path file: %v", err)
 	}
 
-	rootCmd.SetArgs([]string{"integrations", "doctor", "ai", "--path", customFile})
-	if err := rootCmd.Execute(); err != nil {
+	if err := env.exec("integrations", "doctor", "ai", "--path", customFile); err != nil {
 		t.Fatalf("integrations doctor ai --path failed: %v", err)
 	}
 
-	out := outBuf.String()
+	out := env.out.String()
 	if !strings.Contains(out, "Detected 1 plaintext token field(s)") {
 		t.Fatalf("expected one plaintext finding in output, got: %s", out)
 	}
@@ -278,23 +268,18 @@ func TestIntegrationsDoctorWithAIFlag(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 
-	outBuf, _ := setupTest()
-	defer func() {
-		integrationsDoctorAI = false
-		integrationsDoctorPaths = nil
-	}()
+	env := newTestEnv()
 
 	customFile := filepath.Join(tmpHome, "ai.env")
 	if err := os.WriteFile(customFile, []byte("OPENAI_API_KEY=sk-test-secret-key-1234567890abcdef\n"), 0600); err != nil {
 		t.Fatalf("failed to write custom path file: %v", err)
 	}
 
-	rootCmd.SetArgs([]string{"integrations", "doctor", "--ai", "--path", customFile})
-	if err := rootCmd.Execute(); err != nil {
+	if err := env.exec("integrations", "doctor", "--ai", "--path", customFile); err != nil {
 		t.Fatalf("integrations doctor --ai --path failed: %v", err)
 	}
 
-	out := outBuf.String()
+	out := env.out.String()
 	if !strings.Contains(out, "Detected 1 plaintext token field(s)") {
 		t.Fatalf("expected plaintext finding in output, got: %s", out)
 	}
@@ -308,11 +293,7 @@ func TestAdversarial_IntegrationsDoctorAIZeroSecretLeakage(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 
-	outBuf, _ := setupTest()
-	defer func() {
-		integrationsDoctorAI = false
-		integrationsDoctorPaths = nil
-	}()
+	env := newTestEnv()
 
 	secrets := []string{
 		"sk-test-secret-key-1234567890abcdef",
@@ -329,12 +310,11 @@ func TestAdversarial_IntegrationsDoctorAIZeroSecretLeakage(t *testing.T) {
 		t.Fatalf("failed to write custom path file: %v", err)
 	}
 
-	rootCmd.SetArgs([]string{"integrations", "doctor", "--ai", "--path", customFile})
-	if err := rootCmd.Execute(); err != nil {
+	if err := env.exec("integrations", "doctor", "--ai", "--path", customFile); err != nil {
 		t.Fatalf("integrations doctor --ai --path failed: %v", err)
 	}
 
-	out := outBuf.String()
+	out := env.out.String()
 	for _, s := range secrets {
 		if strings.Contains(out, s) {
 			t.Fatalf("secret %q leaked into CLI output: %s", s, out)

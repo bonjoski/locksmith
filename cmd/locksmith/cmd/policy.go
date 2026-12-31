@@ -120,10 +120,11 @@ func resolveSliceCandidate(cmd *cobra.Command, args []string) string {
 }
 
 func resolveRunCandidate(cmd *cobra.Command, args []string) string {
-	if strings.TrimSpace(sliceKey) != "" && sliceKey != "true" {
-		return sliceKey
+	sliceVal, _ := cmd.Flags().GetString("slice")
+	if strings.TrimSpace(sliceVal) != "" && sliceVal != "true" {
+		return sliceVal
 	}
-	if sliceKey == "true" && cmd.ArgsLenAtDash() > 0 {
+	if sliceVal == "true" && cmd.ArgsLenAtDash() > 0 {
 		return firstNonEmptyArg(args)
 	}
 	return ""
@@ -134,6 +135,7 @@ func resolveSecretPolicyCandidate(cmd *cobra.Command, args []string) string {
 	case "get", "delete", "rm", "exists", "rotate":
 		return firstNonEmptyArg(args)
 	case "add":
+		addGit, _ := cmd.Flags().GetBool("git")
 		if !addGit {
 			return firstNonEmptyArg(args)
 		}
@@ -187,11 +189,7 @@ func checkCACommandPolicy(effectiveTTL time.Duration, spiffeID string) error {
 	return nil
 }
 
-func init() {
-	rootCmd.AddCommand(newPolicyCmd())
-}
-
-func newPolicyCmd() *cobra.Command {
+func newPolicyCmd(_ *App) *cobra.Command {
 	policyCmd := &cobra.Command{
 		Use:           "policy",
 		Short:         "[Agent-Safe: Opaque] PPMS v1 policy manifest and EPVP v1 delegated validation (zero Touch ID)",

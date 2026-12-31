@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -27,7 +26,7 @@ func assertNoGoroutineLeak(t *testing.T, label string, baseline int) {
 	}
 }
 
-func testCAContainerExportRenewCancel(t *testing.T, tempHome string) {
+func testCAContainerExportRenewCancel(t *testing.T, env *testEnv, tempHome string) {
 	t.Helper()
 	baseline := runtime.NumGoroutine()
 	exportDir := filepath.Join(tempHome, "export-renew")
@@ -35,24 +34,18 @@ func testCAContainerExportRenewCancel(t *testing.T, tempHome string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	buf := new(bytes.Buffer)
-	rootCmd.SetOut(buf)
-	rootCmd.SetErr(buf)
-	rootCmd.SetArgs([]string{
+	env.resetCmd()
+	env.root.SetArgs([]string{
 		"ca", "container-export",
 		"--out-dir", exportDir,
 		"--format", "docker",
 		"--name", "workload",
 		"--renew",
 	})
-	defer func() { caExportRenew = false }()
-
-	caContainerExportCmd.SetContext(ctx)
-	defer caContainerExportCmd.SetContext(nil)
 
 	done := make(chan error, 1)
 	go func() {
-		done <- rootCmd.ExecuteContext(ctx)
+		done <- env.root.ExecuteContext(ctx)
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -70,7 +63,7 @@ func testCAContainerExportRenewCancel(t *testing.T, tempHome string) {
 	assertNoGoroutineLeak(t, "container-export --renew cancel", baseline)
 }
 
-func testCAServeSpiffePreCancelled(t *testing.T) {
+func testCAServeSpiffePreCancelled(t *testing.T, env *testEnv) {
 	t.Helper()
 	sockDir, err := os.MkdirTemp("", "locksmith-ca-test-*")
 	if err != nil {
@@ -81,25 +74,19 @@ func testCAServeSpiffePreCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_ = caServeSpiffeCmd.Flags().Set("help", "false")
-	buf := new(bytes.Buffer)
-	rootCmd.SetOut(buf)
-	rootCmd.SetErr(buf)
-	rootCmd.SetArgs([]string{
+	env.resetCmd()
+	env.root.SetArgs([]string{
 		"ca", "serve-spiffe",
 		"--socket", filepath.Join(sockDir, "w.sock"),
 	})
 
-	caServeSpiffeCmd.SetContext(ctx)
-	defer caServeSpiffeCmd.SetContext(nil)
-
-	err = rootCmd.ExecuteContext(ctx)
+	err = env.root.ExecuteContext(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled for pre-cancelled ca serve-spiffe, got %v", err)
 	}
 }
 
-func testCAServeSpiffeCancel(t *testing.T) {
+func testCAServeSpiffeCancel(t *testing.T, env *testEnv) {
 	t.Helper()
 	baseline := runtime.NumGoroutine()
 	sockDir, err := os.MkdirTemp("", "locksmith-ca-test-*")
@@ -111,22 +98,16 @@ func testCAServeSpiffeCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_ = caServeSpiffeCmd.Flags().Set("help", "false")
-	buf := new(bytes.Buffer)
-	rootCmd.SetOut(buf)
-	rootCmd.SetErr(buf)
+	env.resetCmd()
 	sockPath := filepath.Join(sockDir, "w.sock")
-	rootCmd.SetArgs([]string{
+	env.root.SetArgs([]string{
 		"ca", "serve-spiffe",
 		"--socket", sockPath,
 	})
 
-	caServeSpiffeCmd.SetContext(ctx)
-	defer caServeSpiffeCmd.SetContext(nil)
-
 	done := make(chan error, 1)
 	go func() {
-		done <- rootCmd.ExecuteContext(ctx)
+		done <- env.root.ExecuteContext(ctx)
 	}()
 
 	bindDeadline := time.Now().Add(2 * time.Second)
@@ -141,7 +122,7 @@ func testCAServeSpiffeCancel(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("expected nil error on ca serve-spiffe cancel, got %v (output=%s)", err, buf.String())
+			t.Fatalf("expected nil error on ca serve-spiffe cancel, got %v (output=%s)", err, env.out.String())
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for ca serve-spiffe to exit on context cancel")
@@ -160,15 +141,18 @@ func TestCASignalContextCancellation(t *testing.T) {
 	warmStop()
 
 	// Initialize CA in tempHome.
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--days", "30"})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca init failed: %v (out=%s err=%s)", err, outBuf.String(), errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("ca", "init", "--days", "30"); err != nil {
+		t.Fatalf("ca init failed: %v (out=%s err=%s)", err, env.out.String(), env.err.String())
 	}
 
 	t.Run("ca container-export --renew cancels cleanly on ctx cancel", func(t *testing.T) {
-		testCAContainerExportRenewCancel(t, tempHome)
+		testCAContainerExportRenewCancel(t, env, tempHome)
 	})
-	t.Run("ca serve-spiffe pre-cancelled ctx short-circuits", testCAServeSpiffePreCancelled)
-	t.Run("ca serve-spiffe cancels cleanly on ctx cancel", testCAServeSpiffeCancel)
+	t.Run("ca serve-spiffe pre-cancelled ctx short-circuits", func(t *testing.T) {
+		testCAServeSpiffePreCancelled(t, env)
+	})
+	t.Run("ca serve-spiffe cancels cleanly on ctx cancel", func(t *testing.T) {
+		testCAServeSpiffeCancel(t, env)
+	})
 }

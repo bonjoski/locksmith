@@ -160,10 +160,9 @@ func TestAdversarial_BridgeTokenKeyStrengthAndCIDBoundaries(t *testing.T) {
 
 	reservedCIDs := []string{"0", "1", "2"}
 	for _, cid := range reservedCIDs {
-		outBuf, errBuf := setupTest()
-		rootCmd.SetArgs([]string{"ca", "derive-bridge-token", "--cid", cid, "--key-file", keyFile})
-		if err := rootCmd.Execute(); err == nil {
-			t.Fatalf("CRITICAL SECURITY VULNERABILITY: derive-bridge-token allowed derivation for reserved CID %s, out=%s, err=%s", cid, outBuf.String(), errBuf.String())
+		env := newTestEnv()
+		if err := env.exec("ca", "derive-bridge-token", "--cid", cid, "--key-file", keyFile); err == nil {
+			t.Fatalf("CRITICAL SECURITY VULNERABILITY: derive-bridge-token allowed derivation for reserved CID %s, out=%s, err=%s", cid, env.out.String(), env.err.String())
 		}
 	}
 
@@ -189,10 +188,9 @@ func TestAdversarial_ZeroPlaintextKeyDiskResidue(t *testing.T) {
 	caDir := filepath.Join(tempHome, ".locksmith", "ca")
 
 	// 1. Pre-seed mock keychain
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--ca-dir", caDir})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca init failed: %v, err=%s", err, errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("ca", "init", "--ca-dir", caDir); err != nil {
+		t.Fatalf("ca init failed: %v, err=%s", err, env.err.String())
 	}
 
 	// 2. Assert no .key files exist
@@ -211,10 +209,9 @@ func TestAdversarial_ZeroPlaintextKeyDiskResidue(t *testing.T) {
 	}
 
 	// 3. Status command does not leak private key material
-	outBuf, errBuf = setupTest()
-	rootCmd.SetArgs([]string{"ca", "status", "--ca-dir", caDir})
-	_ = rootCmd.Execute()
-	statusOutput := outBuf.String() + errBuf.String()
+	env.resetCmd()
+	_ = env.exec("ca", "status", "--ca-dir", caDir)
+	statusOutput := env.out.String() + env.err.String()
 	if strings.Contains(statusOutput, "PRIVATE KEY") {
 		t.Fatalf("CRITICAL: ca status printed private key material to terminal!")
 	}

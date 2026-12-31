@@ -252,16 +252,11 @@ func TestAdversarial_LCK01_MCPConcurrentOptionsIsolationAndEnvBlock(t *testing.T
 // NUL bytes, empty hosts, and CR/LF protocol newline injection.
 func TestAdversarial_LCK02_GitCredentialTraversalAndNewlineInjection(t *testing.T) {
 	mc := &syncMockCache{secrets: make(map[string]locksmith.Secret)}
-	origLS := ls
 	lsTest := locksmith.NewWithCache(mc)
 	lsTest.Backend = &syncMockBackend{cache: mc}
-	ls = lsTest
-	defer func() {
-		ls = origLS
-		credentialCmd.SetIn(nil)
-		credentialCmd.SetOut(nil)
-		credentialCmd.SetErr(nil)
-	}()
+	app := NewApp(locksmith.Version)
+	app.Locksmith = lsTest
+	credCmd := newCredentialCmd(app)
 
 	// Seed a victim non-git secret in vault to prove `git/../../victim` cannot reach it.
 	if err := mc.Set("victim", locksmith.Secret{
@@ -286,11 +281,11 @@ func TestAdversarial_LCK02_GitCredentialTraversalAndNewlineInjection(t *testing.
 	for _, action := range []string{"get", "store", "erase"} {
 		for _, rawInput := range adversarialInputs {
 			var out bytes.Buffer
-			credentialCmd.SetIn(strings.NewReader(rawInput))
-			credentialCmd.SetOut(&out)
-			credentialCmd.SetErr(&out)
+			credCmd.SetIn(strings.NewReader(rawInput))
+			credCmd.SetOut(&out)
+			credCmd.SetErr(&out)
 
-			err := credentialCmd.RunE(credentialCmd, []string{action})
+			err := credCmd.RunE(credCmd, []string{action})
 			if err == nil {
 				t.Fatalf("CRITICAL (LCK-02): action=%q accepted adversarial input %q", action, rawInput)
 			}
@@ -310,9 +305,9 @@ func TestAdversarial_LCK02_GitCredentialTraversalAndNewlineInjection(t *testing.
 	}
 
 	var getOut bytes.Buffer
-	credentialCmd.SetIn(strings.NewReader("protocol=https\nhost=github.com\nusername=alice\n\n"))
-	credentialCmd.SetOut(&getOut)
-	if err := credentialCmd.RunE(credentialCmd, []string{"get"}); err == nil {
+	credCmd.SetIn(strings.NewReader("protocol=https\nhost=github.com\nusername=alice\n\n"))
+	credCmd.SetOut(&getOut)
+	if err := credCmd.RunE(credCmd, []string{"get"}); err == nil {
 		t.Fatalf("CRITICAL (LCK-02): handleGet emitted secret containing embedded newlines: %q", getOut.String())
 	}
 	if strings.Contains(getOut.String(), "quit=1") {

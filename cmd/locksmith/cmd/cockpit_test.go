@@ -11,7 +11,8 @@ import (
 )
 
 func TestCockpitCommandRegistration(t *testing.T) {
-	cmd, _, err := rootCmd.Find([]string{"cockpit"})
+	root := NewRootCmd(NewApp(""))
+	cmd, _, err := root.Find([]string{"cockpit"})
 	if err != nil {
 		t.Fatalf("expected to find cockpit subcommand: %v", err)
 	}

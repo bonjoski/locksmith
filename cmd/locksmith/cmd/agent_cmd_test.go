@@ -13,7 +13,7 @@ import (
 )
 
 func TestAgentAddCommand(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 
 	// Set up temporary home for config/keys
 	tmpDir, err := os.MkdirTemp("", "locksmith-cli-agent-test-*")
@@ -48,14 +48,12 @@ func TestAgentAddCommand(t *testing.T) {
 		t.Fatalf("Failed to write private key file: %v", err)
 	}
 
-	// 2. Mock backend Set since setupTest injects mockBackend which does nothing
+	// 2. Mock backend Set since newTestEnv injects mockBackend which does nothing
 	mb := &mockAgentCLIBackend{secrets: make(map[string][]byte)}
-	ls.Backend = mb
+	env.app.Locksmith.Backend = mb
 
 	// 3. Execute 'locksmith agent add my-key <path>'
-	rootCmd.SetArgs([]string{"agent", "add", "my-key", privPath})
-	err = rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("agent", "add", "my-key", privPath); err != nil {
 		t.Fatalf("Execute 'agent add' failed: %v", err)
 	}
 
@@ -102,33 +100,32 @@ func writeTempCompositeKey(t *testing.T, dir, comment string) string {
 }
 
 func TestAgentKeygenCompositeAndAddCommands(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentCLIBackend{secrets: make(map[string][]byte)}
-	ls.Backend = mb
+	env.app.Locksmith.Backend = mb
 
 	// 1. Conflicting --type=mldsa44-ed25519 --enclave=true fails closed.
-	rootCmd.SetArgs([]string{"agent", "keygen", "conflict-key", "--type", "mldsa44-ed25519", "--enclave=true"})
-	if err := rootCmd.Execute(); err == nil {
+	if err := env.exec("agent", "keygen", "conflict-key", "--type", "mldsa44-ed25519", "--enclave=true"); err == nil {
 		t.Fatal("expected conflicting --type and --enclave flags to fail")
 	}
 
 	// 2. Unsupported --type and explicit blank --type fail closed.
-	rootCmd.SetArgs([]string{"agent", "keygen", "bad-key", "--type", "rsa1024"})
-	if err := rootCmd.Execute(); err == nil {
+	env.resetCmd()
+	if err := env.exec("agent", "keygen", "bad-key", "--type", "rsa1024"); err == nil {
 		t.Fatal("expected unsupported --type to fail")
 	}
-	rootCmd.SetArgs([]string{"agent", "keygen", "blank-key", "--type", "   "})
-	if err := rootCmd.Execute(); err == nil {
+	env.resetCmd()
+	if err := env.exec("agent", "keygen", "blank-key", "--type", "   "); err == nil {
 		t.Fatal("expected explicit blank --type to fail")
 	}
 
 	// 3. Opt-in composite keygen stores ssh-mldsa44-ed25519 in vault and ssh_keys.json.
-	rootCmd.SetArgs([]string{"agent", "keygen", "pqc-key", "--type", "mldsa44-ed25519"})
-	if err := rootCmd.Execute(); err != nil {
+	env.resetCmd()
+	if err := env.exec("agent", "keygen", "pqc-key", "--type", "mldsa44-ed25519"); err != nil {
 		t.Fatalf("agent keygen --type mldsa44-ed25519 failed: %v", err)
 	}
 	if _, exists := mb.secrets["ssh/pqc-key"]; !exists {
@@ -145,8 +142,8 @@ func TestAgentKeygenCompositeAndAddCommands(t *testing.T) {
 
 	// 4. 'locksmith agent add' accepts an external OpenSSH composite key.
 	privPath := writeTempCompositeKey(t, tmpDir, "ext-pqc")
-	rootCmd.SetArgs([]string{"agent", "add", "ext-pqc", privPath})
-	if err := rootCmd.Execute(); err != nil {
+	env.resetCmd()
+	if err := env.exec("agent", "add", "ext-pqc", privPath); err != nil {
 		t.Fatalf("agent add composite key failed: %v", err)
 	}
 	if _, exists := mb.secrets["ssh/ext-pqc"]; !exists {
@@ -155,26 +152,25 @@ func TestAgentKeygenCompositeAndAddCommands(t *testing.T) {
 }
 
 func TestAgentAddRejectsTraversalAndClearsEnclaveMetadata(t *testing.T) {
-	_, _ = setupTest()
+	env := newTestEnv()
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("USERPROFILE", tmpDir)
 
 	mb := &mockAgentCLIBackend{secrets: make(map[string][]byte)}
-	ls.Backend = mb
+	env.app.Locksmith.Backend = mb
 
 	privPath := writeTempCompositeKey(t, tmpDir, "ext-pqc")
 
-	rootCmd.SetArgs([]string{"agent", "add", "../escape", privPath})
-	if err := rootCmd.Execute(); err == nil {
+	if err := env.exec("agent", "add", "../escape", privPath); err == nil {
 		t.Fatal("expected traversal key name in agent add to fail")
 	}
 	staleRecords := []agent.SSHKeyRecord{{Name: "ext-pqc", PublicKey: "stale", Enclave: true, KeyTag: "sh.locksmith.v2.ssh.enclave.ext-pqc"}}
 	if err := agent.SaveSSHKeyRecords(staleRecords); err != nil {
 		t.Fatalf("seed stale enclave record: %v", err)
 	}
-	rootCmd.SetArgs([]string{"agent", "add", "ext-pqc", privPath})
-	if err := rootCmd.Execute(); err != nil {
+	env.resetCmd()
+	if err := env.exec("agent", "add", "ext-pqc", privPath); err != nil {
 		t.Fatalf("agent add overwrite failed: %v", err)
 	}
 	updated, err := agent.LoadSSHKeyRecords()

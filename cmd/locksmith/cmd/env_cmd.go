@@ -11,17 +11,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	envNoCache    bool
-	envClearCache bool
-	envShell      string
-)
+type envOptions struct {
+	noCache    bool
+	clearCache bool
+	shell      string
+}
 
-var envCmd = &cobra.Command{
-	Use:     "env",
-	GroupID: GroupExecution,
-	Short:   "[Human-Interactive] Export secrets as shell env-vars (eval \"$(locksmith env)\")",
-	Long: `Export secrets defined under shell.env in ~/.locksmith/config.yml as shell
+func newEnvCmd(app *App) *cobra.Command {
+	opts := &envOptions{}
+	cmd := &cobra.Command{
+		Use:     "env",
+		GroupID: GroupExecution,
+		Short:   "[Human-Interactive] Export secrets as shell env-vars (eval \"$(locksmith env)\")",
+		Long: `Export secrets defined under shell.env in ~/.locksmith/config.yml as shell
 export statements. Designed to be eval'd in your shell profile:
 
   eval "$(locksmith env)"
@@ -36,49 +38,54 @@ Example ~/.locksmith/config.yml:
     env:
       MY_API_KEY: locksmith://api/key
       DB_PASSWORD: locksmith://db/password`,
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if envClearCache {
-			path, err := cacheFilePath()
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.clearCache {
+				path, err := cacheFilePath()
+				if err != nil {
+					return err
+				}
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("failed to clear cache: %w", err)
+				}
+				fmt.Fprintln(os.Stderr, "locksmith: env cache cleared")
+				return nil
+			}
+
+			if len(app.Config.Shell.Env) == 0 {
+				fmt.Fprintln(os.Stderr, "locksmith: no shell.env entries configured in ~/.locksmith/config.yml")
+				return nil
+			}
+
+			shell := detectShell(opts.shell)
+
+			if !opts.noCache {
+				cached, err := loadCache()
+				if err == nil {
+					printEnv(cmd, cached, shell)
+					return nil
+				}
+			}
+
+			resolved, err := app.Locksmith.ResolveShellEnv(app.Config.Shell.Env)
 			if err != nil {
 				return err
 			}
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("failed to clear cache: %w", err)
+
+			if !opts.noCache {
+				if err := writeCache(resolved); err != nil {
+					fmt.Fprintf(os.Stderr, "locksmith: warning: could not write env cache: %v\n", err)
+				}
 			}
-			fmt.Fprintln(os.Stderr, "locksmith: env cache cleared")
+
+			printEnv(cmd, resolved, shell)
 			return nil
-		}
-
-		if len(cfg.Shell.Env) == 0 {
-			fmt.Fprintln(os.Stderr, "locksmith: no shell.env entries configured in ~/.locksmith/config.yml")
-			return nil
-		}
-
-		shell := detectShell(envShell)
-
-		if !envNoCache {
-			cached, err := loadCache()
-			if err == nil {
-				printEnv(cmd, cached, shell)
-				return nil
-			}
-		}
-
-		resolved, err := ls.ResolveShellEnv(cfg.Shell.Env)
-		if err != nil {
-			return err
-		}
-
-		if !envNoCache {
-			if err := writeCache(resolved); err != nil {
-				fmt.Fprintf(os.Stderr, "locksmith: warning: could not write env cache: %v\n", err)
-			}
-		}
-
-		printEnv(cmd, resolved, shell)
-		return nil
-	},
+		},
+	}
+	cmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "Skip the session cache and re-fetch all secrets")
+	cmd.Flags().BoolVar(&opts.clearCache, "clear-cache", false, "Delete the session cache and exit")
+	cmd.Flags().StringVar(&opts.shell, "shell", "", "Output format: sh, bash, zsh, fish (default: auto-detect from $SHELL)")
+	return cmd
 }
 
 func printEnv(cmd *cobra.Command, env map[string]string, shell string) {
@@ -178,11 +185,4 @@ func writeCache(env map[string]string) error {
 		fmt.Fprintf(w, "%s=%s\n", k, env[k])
 	}
 	return w.Flush()
-}
-
-func init() {
-	rootCmd.AddCommand(envCmd)
-	envCmd.Flags().BoolVar(&envNoCache, "no-cache", false, "Skip the session cache and re-fetch all secrets")
-	envCmd.Flags().BoolVar(&envClearCache, "clear-cache", false, "Delete the session cache and exit")
-	envCmd.Flags().StringVar(&envShell, "shell", "", "Output format: sh, bash, zsh, fish (default: auto-detect from $SHELL)")
 }

@@ -9,78 +9,83 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	doctorWorkstation bool
-	doctorHomeDir     string
-	doctorStrict      bool
-)
+type doctorOptions struct {
+	workstation bool
+	homeDir     string
+	strict      bool
+}
 
-var doctorCmd = &cobra.Command{
-	Use:           "doctor",
-	GroupID:       GroupDiagnostics,
-	Short:         "[Agent-Safe: Opaque] Audit workstation credential hygiene, enclave, code signing, and sockets",
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		defer resetDoctorFlags(cmd)
+func newDoctorCmd(app *App) *cobra.Command {
+	opts := &doctorOptions{}
+	cmd := &cobra.Command{
+		Use:           "doctor",
+		GroupID:       GroupDiagnostics,
+		Short:         "[Agent-Safe: Opaque] Audit workstation credential hygiene, enclave, code signing, and sockets",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// Backwards-compatible v1 JSON contract for downstream callers
+			// invoking `locksmith doctor --workstation --json`, which unmarshal `passed` as a bool.
+			if app.JSONOutput && cmd.Flags().Changed("workstation") && opts.workstation {
+				wsReport, err := locksmith.RunWorkstationDoctor(opts.homeDir)
+				if err != nil {
+					return err
+				}
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				if encErr := enc.Encode(wsReport); encErr != nil {
+					return encErr
+				}
+				if !wsReport.Passed {
+					summary := fmt.Sprintf("Workstation hygiene audit detected %d finding(s)", len(wsReport.Findings))
+					code := "LOCKSMITH_DOCTOR_FAILED"
+					remediation := "locksmith doctor --json"
+					if len(wsReport.Findings) > 0 {
+						first := wsReport.Findings[0]
+						code = first.RuleID
+						summary = fmt.Sprintf("Workstation hygiene audit detected %d finding(s): %s", len(wsReport.Findings), first.Summary)
+						remediation = first.RemediationCmd
+					}
+					return &ux.FixForwardError{
+						Tool:           "locksmith",
+						Code:           code,
+						Summary:        summary,
+						RemediationCmd: remediation,
+						WhyOneLiner:    "Plaintext SSH keys, cloud/package dotfiles, permissive sockets, or shell history secrets expose credentials to local processes and AI agents.",
+						ExitCode:       1,
+						Rendered:       true,
+					}
+				}
+				return nil
+			}
 
-		// Backwards-compatible v1 JSON contract for downstream callers
-		// invoking `locksmith doctor --workstation --json`, which unmarshal `passed` as a bool.
-		if jsonOutput && cmd.Flags().Changed("workstation") && doctorWorkstation {
-			wsReport, err := locksmith.RunWorkstationDoctor(doctorHomeDir)
+			report, err := locksmith.RunDoctor(locksmith.DoctorOptions{
+				HomeDir:        opts.homeDir,
+				NonInteractive: app.NonInteractive,
+			})
 			if err != nil {
 				return err
 			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			if encErr := enc.Encode(wsReport); encErr != nil {
-				return encErr
-			}
-			if !wsReport.Passed {
-				summary := fmt.Sprintf("Workstation hygiene audit detected %d finding(s)", len(wsReport.Findings))
-				code := "LOCKSMITH_DOCTOR_FAILED"
-				remediation := "locksmith doctor --json"
-				if len(wsReport.Findings) > 0 {
-					first := wsReport.Findings[0]
-					code = first.RuleID
-					summary = fmt.Sprintf("Workstation hygiene audit detected %d finding(s): %s", len(wsReport.Findings), first.Summary)
-					remediation = first.RemediationCmd
+
+			if app.JSONOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
+				enc.SetIndent("", "  ")
+				if encErr := enc.Encode(report); encErr != nil {
+					return encErr
 				}
-				return &ux.FixForwardError{
-					Tool:           "locksmith",
-					Code:           code,
-					Summary:        summary,
-					RemediationCmd: remediation,
-					WhyOneLiner:    "Plaintext SSH keys, cloud/package dotfiles, permissive sockets, or shell history secrets expose credentials to local processes and AI agents.",
-					ExitCode:       1,
-					Rendered:       true,
-				}
+			} else if !app.Quiet || !report.Healthy || (opts.strict && report.Warnings > 0) {
+				renderDoctorReportText(cmd.OutOrStdout(), report)
 			}
-			return nil
-		}
 
-		report, err := locksmith.RunDoctor(locksmith.DoctorOptions{
-			HomeDir:        doctorHomeDir,
-			NonInteractive: nonInteractive,
-		})
-		if err != nil {
-			return err
-		}
-
-		if jsonOutput {
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			if encErr := enc.Encode(report); encErr != nil {
-				return encErr
-			}
-		} else if !globalQuiet || !report.Healthy || (doctorStrict && report.Warnings > 0) {
-			renderDoctorReportText(cmd.OutOrStdout(), report)
-		}
-
-		return evaluateDoctorExit(report, doctorStrict, jsonOutput)
-	},
+			return evaluateDoctorExit(report, opts.strict, app.JSONOutput)
+		},
+	}
+	cmd.Flags().BoolVar(&opts.workstation, "workstation", true, "Run consolidated workstation credential hygiene and local readiness checks")
+	cmd.Flags().StringVar(&opts.homeDir, "home", "", "Override target home directory to audit")
+	cmd.Flags().BoolVar(&opts.strict, "strict", false, "Exit non-zero on any WARN, FAIL, or DEGRADED posture check")
+	return cmd
 }
 
 func renderDoctorReportText(out interface{ Write([]byte) (int, error) }, report *locksmith.DoctorReport) {
@@ -146,30 +151,4 @@ func evaluateDoctorExit(report *locksmith.DoctorReport, strict, asJSON bool) err
 		}
 	}
 	return nil
-}
-
-func resetDoctorFlags(cmd *cobra.Command) {
-	doctorHomeDir = ""
-	doctorWorkstation = true
-	doctorStrict = false
-	defaults := [][2]string{
-		{"home", ""},
-		{"workstation", "true"},
-		{"strict", "false"},
-	}
-	for _, d := range defaults {
-		if f := cmd.Flags().Lookup(d[0]); f != nil {
-			f.Changed = false
-			if err := f.Value.Set(d[1]); err != nil {
-				continue
-			}
-		}
-	}
-}
-
-func init() {
-	rootCmd.AddCommand(doctorCmd)
-	doctorCmd.Flags().BoolVar(&doctorWorkstation, "workstation", true, "Run consolidated workstation credential hygiene and local readiness checks")
-	doctorCmd.Flags().StringVar(&doctorHomeDir, "home", "", "Override target home directory to audit")
-	doctorCmd.Flags().BoolVar(&doctorStrict, "strict", false, "Exit non-zero on any WARN, FAIL, or DEGRADED posture check")
 }

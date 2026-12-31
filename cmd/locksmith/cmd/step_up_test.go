@@ -5,40 +5,29 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/stepup"
 )
 
 func TestStepUpCommand_Basic(t *testing.T) {
-	outBuf, errBuf := setupTest()
+	env := newTestEnv()
 
 	// Mock the biometric authenticator to succeed
 	seenPrompt := ""
-	stepUpAuthenticator = func(prompt string) error {
+	env.app.StepUpAuthenticator = func(prompt string) error {
 		seenPrompt = prompt
 		return nil
 	}
-	defer func() {
-		stepUpAuthenticator = nil
-		stepUpChallenge = ""
-		stepUpSeverity = "CRITICAL"
-		stepUpTTL = 5 * time.Minute
-		stepUpRaw = false
-		stepUpVerify = ""
-	}()
 
-	rootCmd.SetArgs([]string{"step-up", "--challenge=Approve raw disk write", "--severity=CRITICAL"})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("step-up command failed: %v (stderr: %s)", err, errBuf.String())
+	if err := env.exec("step-up", "--challenge=Approve raw disk write", "--severity=CRITICAL"); err != nil {
+		t.Fatalf("step-up command failed: %v (stderr: %s)", err, env.err.String())
 	}
 
 	if seenPrompt != "[Locksmith CRITICAL] Approve raw disk write" {
 		t.Errorf("expected prompt '[Locksmith CRITICAL] Approve raw disk write', got: %q", seenPrompt)
 	}
 
-	outStr := outBuf.String()
+	outStr := env.out.String()
 	var token stepup.AttestationToken
 	if err := json.Unmarshal([]byte(outStr), &token); err != nil {
 		t.Fatalf("failed to parse attestation token JSON output: %v (output: %s)", err, outStr)
@@ -55,35 +44,24 @@ func TestStepUpCommand_Basic(t *testing.T) {
 	}
 
 	// Now test verification via CLI
-	outBuf.Reset()
-	errBuf.Reset()
-	rootCmd.SetArgs([]string{"step-up", "--verify=" + token.RawToken, "--raw"})
-
-	if err := rootCmd.Execute(); err != nil {
+	env.resetCmd()
+	if err := env.exec("step-up", "--verify="+token.RawToken, "--raw"); err != nil {
 		t.Fatalf("verification command failed: %v", err)
 	}
-	if !strings.Contains(outBuf.String(), "VALID") {
-		t.Errorf("expected 'VALID', got: %s", outBuf.String())
+	if !strings.Contains(env.out.String(), "VALID") {
+		t.Errorf("expected 'VALID', got: %s", env.out.String())
 	}
 }
 
 func TestStepUpCommand_RawOutput(t *testing.T) {
-	outBuf, _ := setupTest()
+	env := newTestEnv()
+	env.app.StepUpAuthenticator = func(prompt string) error { return nil }
 
-	stepUpAuthenticator = func(prompt string) error { return nil }
-	defer func() {
-		stepUpAuthenticator = nil
-		stepUpChallenge = ""
-		stepUpRaw = false
-	}()
-
-	rootCmd.SetArgs([]string{"step-up", "--challenge=Format NVMe", "--severity=HIGH", "--raw"})
-
-	if err := rootCmd.Execute(); err != nil {
+	if err := env.exec("step-up", "--challenge=Format NVMe", "--severity=HIGH", "--raw"); err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
 
-	rawToken := strings.TrimSpace(outBuf.String())
+	rawToken := strings.TrimSpace(env.out.String())
 	parts := strings.Split(rawToken, ".")
 	if len(parts) != 2 {
 		t.Fatalf("expected raw token in format <payload>.<sig>, got: %s", rawToken)
@@ -91,23 +69,16 @@ func TestStepUpCommand_RawOutput(t *testing.T) {
 }
 
 func TestStepUpCommand_Refusal(t *testing.T) {
-	_, errBuf := setupTest()
-
-	stepUpAuthenticator = func(prompt string) error {
+	env := newTestEnv()
+	env.app.StepUpAuthenticator = func(prompt string) error {
 		return errors.New("User canceled authentication")
 	}
-	defer func() {
-		stepUpAuthenticator = nil
-		stepUpChallenge = ""
-	}()
 
-	rootCmd.SetArgs([]string{"step-up", "--challenge=Delete Database", "--severity=CRITICAL"})
-
-	err := rootCmd.Execute()
+	err := env.exec("step-up", "--challenge=Delete Database", "--severity=CRITICAL")
 	if err == nil {
 		t.Fatalf("expected error on user cancellation, got nil")
 	}
-	if !strings.Contains(err.Error(), "canceled") && !strings.Contains(errBuf.String(), "canceled") {
+	if !strings.Contains(err.Error(), "canceled") && !strings.Contains(env.err.String(), "canceled") {
 		t.Errorf("expected cancellation in error message, got: %v", err)
 	}
 }

@@ -27,32 +27,34 @@ const (
 	maxDockerCredInput    = 64 * 1024
 )
 
-var dockerCredCmd = &cobra.Command{
-	Use:     "docker-cred <get|store|erase|list>",
-	GroupID: GroupPlugins,
-	Short:   "[Plugin: Raw-Stdout] Docker credential helper eliminating plaintext ~/.docker/config.json auths",
-	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if ls == nil {
-			return errors.New("locksmith vault is not initialized")
-		}
-		action := strings.ToLower(strings.TrimSpace(args[0]))
-		switch action {
-		case "store":
-			return handleDockerCredStore(cmd.InOrStdin())
-		case "get":
-			return handleDockerCredGet(cmd.InOrStdin(), cmd.OutOrStdout())
-		case "erase":
-			return handleDockerCredErase(cmd.InOrStdin())
-		case "list":
-			return handleDockerCredList(cmd.OutOrStdout())
-		case "version":
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), rootCmd.Version)
-			return nil
-		default:
-			return fmt.Errorf("unsupported docker-cred action %q (expected: get, store, erase, list)", args[0])
-		}
-	},
+func newDockerCredCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:     "docker-cred <get|store|erase|list>",
+		GroupID: GroupPlugins,
+		Short:   "[Plugin: Raw-Stdout] Docker credential helper eliminating plaintext ~/.docker/config.json auths",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.Locksmith == nil {
+				return errors.New("locksmith vault is not initialized")
+			}
+			action := strings.ToLower(strings.TrimSpace(args[0]))
+			switch action {
+			case "store":
+				return handleDockerCredStore(app, cmd.InOrStdin())
+			case "get":
+				return handleDockerCredGet(app, cmd.InOrStdin(), cmd.OutOrStdout())
+			case "erase":
+				return handleDockerCredErase(app, cmd.InOrStdin())
+			case "list":
+				return handleDockerCredList(app, cmd.OutOrStdout())
+			case "version":
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), app.Version)
+				return nil
+			default:
+				return fmt.Errorf("unsupported docker-cred action %q (expected: get, store, erase, list)", args[0])
+			}
+		},
+	}
 }
 
 func normalizeDockerServerURL(raw string) (string, error) {
@@ -78,11 +80,11 @@ func legacyDockerSecretKeyForServer(serverURL string) string {
 	return "docker/reg/" + hex.EncodeToString(sum[:16])
 }
 
-func loadDockerServerIndex() map[string]string {
+func loadDockerServerIndex(app *App) map[string]string {
 	idx := make(map[string]string)
-	opts := ls.Options
+	opts := app.Locksmith.Options
 	opts.AuditIdentity = "docker:credsStore:list"
-	if data, err := ls.GetWithOptions(dockerServersIndexKey, opts); err == nil && len(data) > 0 {
+	if data, err := app.Locksmith.GetWithOptions(dockerServersIndexKey, opts); err == nil && len(data) > 0 {
 		if uErr := json.Unmarshal(data, &idx); uErr != nil {
 			idx = make(map[string]string)
 		}
@@ -90,16 +92,16 @@ func loadDockerServerIndex() map[string]string {
 	return idx
 }
 
-func saveDockerServerIndex(idx map[string]string) error {
+func saveDockerServerIndex(app *App, idx map[string]string) error {
 	raw, err := json.Marshal(idx)
 	if err != nil {
 		return err
 	}
 	forever := time.Now().Add(365 * 24 * time.Hour * 10)
-	return ls.SetWithBiometrics(dockerServersIndexKey, raw, forever, false)
+	return app.Locksmith.SetWithBiometrics(dockerServersIndexKey, raw, forever, false)
 }
 
-func handleDockerCredStore(r io.Reader) error {
+func handleDockerCredStore(app *App, r io.Reader) error {
 	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
 	if err != nil {
 		return fmt.Errorf("docker-cred store: failed to read stdin: %w", err)
@@ -124,22 +126,22 @@ func handleDockerCredStore(r io.Reader) error {
 
 	forever := time.Now().Add(365 * 24 * time.Hour * 10)
 	primaryKey := dockerSecretKeyForServer(serverURL)
-	if err := ls.SetWithBiometrics(primaryKey, payload, forever, globalBiometricReqs); err != nil {
+	if err := app.Locksmith.SetWithBiometrics(primaryKey, payload, forever, app.BiometricReqs); err != nil {
 		return fmt.Errorf("docker-cred store: failed to persist credential: %w", err)
 	}
 	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
-		if delErr := ls.Delete(legacyKey); delErr != nil {
+		if delErr := app.Locksmith.Delete(legacyKey); delErr != nil {
 			// Best-effort cleanup of legacy key after storing canonical key.
 			_ = delErr
 		}
 	}
 
-	idx := loadDockerServerIndex()
+	idx := loadDockerServerIndex(app)
 	idx[serverURL] = cred.Username
-	return saveDockerServerIndex(idx)
+	return saveDockerServerIndex(app, idx)
 }
 
-func handleDockerCredGet(r io.Reader, w io.Writer) error {
+func handleDockerCredGet(app *App, r io.Reader, w io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
 	if err != nil {
 		return fmt.Errorf("docker-cred get: failed to read stdin: %w", err)
@@ -149,22 +151,22 @@ func handleDockerCredGet(r io.Reader, w io.Writer) error {
 		return err
 	}
 
-	opts := ls.Options
+	opts := app.Locksmith.Options
 	if opts.AuditIdentity == "" {
 		opts.AuditIdentity = "docker:credsStore:get"
 	}
 	primaryKey := dockerSecretKeyForServer(serverURL)
-	data, err := ls.GetWithOptions(primaryKey, opts)
+	data, err := app.Locksmith.GetWithOptions(primaryKey, opts)
 	if err != nil || len(data) == 0 {
 		legacyKey := legacyDockerSecretKeyForServer(serverURL)
 		if legacyKey != primaryKey {
-			if legacyData, legacyErr := ls.GetWithOptions(legacyKey, opts); legacyErr == nil && len(legacyData) > 0 {
+			if legacyData, legacyErr := app.Locksmith.GetWithOptions(legacyKey, opts); legacyErr == nil && len(legacyData) > 0 {
 				data = legacyData
 				migCopy := append([]byte(nil), legacyData...)
 				defer slice.ExplicitBzero(migCopy)
 				forever := time.Now().Add(365 * 24 * time.Hour * 10)
-				if migErr := ls.SetWithBiometrics(primaryKey, migCopy, forever, globalBiometricReqs); migErr == nil {
-					if delErr := ls.Delete(legacyKey); delErr != nil {
+				if migErr := app.Locksmith.SetWithBiometrics(primaryKey, migCopy, forever, app.BiometricReqs); migErr == nil {
+					if delErr := app.Locksmith.Delete(legacyKey); delErr != nil {
 						// Best-effort cleanup of legacy key after migrating to canonical key.
 						_ = delErr
 					}
@@ -186,7 +188,7 @@ func handleDockerCredGet(r io.Reader, w io.Writer) error {
 	return enc.Encode(cred)
 }
 
-func handleDockerCredErase(r io.Reader) error {
+func handleDockerCredErase(app *App, r io.Reader) error {
 	raw, err := io.ReadAll(io.LimitReader(r, maxDockerCredInput))
 	if err != nil {
 		return fmt.Errorf("docker-cred erase: failed to read stdin: %w", err)
@@ -197,31 +199,27 @@ func handleDockerCredErase(r io.Reader) error {
 	}
 
 	primaryKey := dockerSecretKeyForServer(serverURL)
-	if delErr := ls.Delete(primaryKey); delErr != nil {
+	if delErr := app.Locksmith.Delete(primaryKey); delErr != nil {
 		// Best-effort delete: proceed to prune legacy key and index even if primary was already absent.
 		_ = delErr
 	}
 	if legacyKey := legacyDockerSecretKeyForServer(serverURL); legacyKey != primaryKey {
-		if delErr := ls.Delete(legacyKey); delErr != nil {
+		if delErr := app.Locksmith.Delete(legacyKey); delErr != nil {
 			// Best-effort cleanup of legacy key during erase.
 			_ = delErr
 		}
 	}
-	idx := loadDockerServerIndex()
+	idx := loadDockerServerIndex(app)
 	if _, exists := idx[serverURL]; exists {
 		delete(idx, serverURL)
-		return saveDockerServerIndex(idx)
+		return saveDockerServerIndex(app, idx)
 	}
 	return nil
 }
 
-func handleDockerCredList(w io.Writer) error {
-	idx := loadDockerServerIndex()
+func handleDockerCredList(app *App, w io.Writer) error {
+	idx := loadDockerServerIndex(app)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(idx)
-}
-
-func init() {
-	rootCmd.AddCommand(dockerCredCmd)
 }

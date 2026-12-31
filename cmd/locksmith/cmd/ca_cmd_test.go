@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,25 +17,24 @@ func TestCACliCommands(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)
 
-	testCACliInit(t, tempHome)
-	testCACliStatus(t)
-	testCACliIssueServer(t, tempHome)
-	testCACliIssueClient(t, tempHome)
-	testCACliIssueSPIFFE(t, tempHome)
-	testCACliContainerExport(t, tempHome)
-	testCACliServeSpiffeHelp(t)
+	env := newTestEnv()
+	testCACliInit(t, env, tempHome)
+	testCACliStatus(t, env)
+	testCACliIssueServer(t, env, tempHome)
+	testCACliIssueClient(t, env, tempHome)
+	testCACliIssueSPIFFE(t, env, tempHome)
+	testCACliContainerExport(t, env, tempHome)
+	testCACliServeSpiffeHelp(t, env)
 }
 
-func testCACliInit(t *testing.T, tempHome string) {
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--days", "30"})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca init failed: %v, output: %s %s", err, outBuf.String(), errBuf.String())
+func testCACliInit(t *testing.T, env *testEnv, tempHome string) {
+	env.resetCmd()
+	if err := env.exec("ca", "init", "--days", "30"); err != nil {
+		t.Fatalf("ca init failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
-	if !strings.Contains(outBuf.String(), "Successfully initialized Sovereign Dual-Root CA") {
-		t.Errorf("unexpected output from ca init: %s", outBuf.String())
+	if !strings.Contains(env.out.String(), "Successfully initialized Sovereign Dual-Root CA") {
+		t.Errorf("unexpected output from ca init: %s", env.out.String())
 	}
 
 	for _, name := range []string{"root-ca.crt", "root-ca-pqc.crt", "root-ca-dual.crt"} {
@@ -47,31 +45,23 @@ func testCACliInit(t *testing.T, tempHome string) {
 	}
 }
 
-func testCACliStatus(t *testing.T) {
-	statusBuf := new(bytes.Buffer)
-	rootCmd.SetOut(statusBuf)
-	rootCmd.SetErr(statusBuf)
-	rootCmd.SetArgs([]string{"ca", "status"})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca status failed: %v, output: %s", err, statusBuf.String())
+func testCACliStatus(t *testing.T, env *testEnv) {
+	env.resetCmd()
+	if err := env.exec("ca", "status"); err != nil {
+		t.Fatalf("ca status failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
-	if !strings.Contains(statusBuf.String(), "Sovereign Dual-Root Certificate Authority Status") {
-		t.Errorf("unexpected output from ca status: %s", statusBuf.String())
+	if !strings.Contains(env.out.String(), "Sovereign Dual-Root Certificate Authority Status") {
+		t.Errorf("unexpected output from ca status: %s", env.out.String())
 	}
 }
 
-func testCACliIssueServer(t *testing.T, tempHome string) {
-	serverBuf := new(bytes.Buffer)
-	rootCmd.SetOut(serverBuf)
-	rootCmd.SetErr(serverBuf)
+func testCACliIssueServer(t *testing.T, env *testEnv, tempHome string) {
+	env.resetCmd()
 	serverCertPath := filepath.Join(tempHome, "test-server.crt")
 	serverKeyPath := filepath.Join(tempHome, "test-server.key")
-	rootCmd.SetArgs([]string{"ca", "issue", "--domain", "127.0.0.1", "--domain", "localhost", "--out-cert", serverCertPath, "--out-key", serverKeyPath})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca issue server failed: %v, output: %s", err, serverBuf.String())
+	if err := env.exec("ca", "issue", "--domain", "127.0.0.1", "--domain", "localhost", "--out-cert", serverCertPath, "--out-key", serverKeyPath); err != nil {
+		t.Fatalf("ca issue server failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
 	if _, err := os.Stat(serverCertPath); os.IsNotExist(err) {
@@ -79,16 +69,12 @@ func testCACliIssueServer(t *testing.T, tempHome string) {
 	}
 }
 
-func testCACliIssueClient(t *testing.T, tempHome string) {
-	clientBuf := new(bytes.Buffer)
-	rootCmd.SetOut(clientBuf)
-	rootCmd.SetErr(clientBuf)
+func testCACliIssueClient(t *testing.T, env *testEnv, tempHome string) {
+	env.resetCmd()
 	clientCertPath := filepath.Join(tempHome, "test-client.crt")
 	clientKeyPath := filepath.Join(tempHome, "test-client.key")
-	rootCmd.SetArgs([]string{"ca", "issue", "--client", "--name", "agent-cursor", "--out-cert", clientCertPath, "--out-key", clientKeyPath})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca issue client failed: %v, output: %s", err, clientBuf.String())
+	if err := env.exec("ca", "issue", "--client", "--name", "agent-cursor", "--out-cert", clientCertPath, "--out-key", clientKeyPath); err != nil {
+		t.Fatalf("ca issue client failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
 	if _, err := os.Stat(clientCertPath); os.IsNotExist(err) {
@@ -96,22 +82,18 @@ func testCACliIssueClient(t *testing.T, tempHome string) {
 	}
 }
 
-func testCACliIssueSPIFFE(t *testing.T, tempHome string) {
-	spiffeBuf := new(bytes.Buffer)
-	rootCmd.SetOut(spiffeBuf)
-	rootCmd.SetErr(spiffeBuf)
+func testCACliIssueSPIFFE(t *testing.T, env *testEnv, tempHome string) {
+	env.resetCmd()
 	svidCertPath := filepath.Join(tempHome, "test-svid.crt")
 	svidKeyPath := filepath.Join(tempHome, "test-svid.key")
-	rootCmd.SetArgs([]string{
+	if err := env.exec(
 		"ca", "issue",
 		"--spiffe", "spiffe://bonjoski.local/ns/dev/sa/worker-api",
 		"--ttl", "15m",
 		"--out-cert", svidCertPath,
 		"--out-key", svidKeyPath,
-	})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca issue spiffe failed: %v, output: %s", err, spiffeBuf.String())
+	); err != nil {
+		t.Fatalf("ca issue spiffe failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
 	if _, err := os.Stat(svidCertPath); os.IsNotExist(err) {
@@ -120,27 +102,23 @@ func testCACliIssueSPIFFE(t *testing.T, tempHome string) {
 	if _, err := os.Stat(svidKeyPath); os.IsNotExist(err) {
 		t.Fatalf("expected spiffe svid key at %s", svidKeyPath)
 	}
-	if !strings.Contains(spiffeBuf.String(), "spiffe://bonjoski.local/ns/dev/sa/worker-api") {
-		t.Errorf("expected spiffe ID in command output: %s", spiffeBuf.String())
+	if !strings.Contains(env.out.String(), "spiffe://bonjoski.local/ns/dev/sa/worker-api") {
+		t.Errorf("expected spiffe ID in command output: %s", env.out.String())
 	}
 }
 
-func testCACliContainerExport(t *testing.T, tempHome string) {
-	exportBuf := new(bytes.Buffer)
-	rootCmd.SetOut(exportBuf)
-	rootCmd.SetErr(exportBuf)
+func testCACliContainerExport(t *testing.T, env *testEnv, tempHome string) {
+	env.resetCmd()
 	exportDir := filepath.Join(tempHome, "docker-certs")
-	rootCmd.SetArgs([]string{
+	if err := env.exec(
 		"ca", "container-export",
 		"--name", "api-gateway",
 		"--spiffe", "spiffe://bonjoski.local/ns/dev/sa/gateway",
 		"--out-dir", exportDir,
 		"--format", "docker",
 		"--ttl", "2h",
-	})
-
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca container-export failed: %v, output: %s", err, exportBuf.String())
+	); err != nil {
+		t.Fatalf("ca container-export failed: %v, output: %s %s", err, env.out.String(), env.err.String())
 	}
 
 	certPath := filepath.Join(exportDir, "api-gateway.crt")
@@ -153,22 +131,18 @@ func testCACliContainerExport(t *testing.T, tempHome string) {
 		}
 	}
 
-	if !strings.Contains(exportBuf.String(), "Successfully exported container certificates") {
-		t.Errorf("unexpected output from container-export: %s", exportBuf.String())
+	if !strings.Contains(env.out.String(), "Successfully exported container certificates") {
+		t.Errorf("unexpected output from container-export: %s", env.out.String())
 	}
 }
 
-func testCACliServeSpiffeHelp(t *testing.T) {
-	buf := new(bytes.Buffer)
-	rootCmd.SetOut(buf)
-	rootCmd.SetErr(buf)
-	rootCmd.SetArgs([]string{"ca", "serve-spiffe", "--help"})
-
-	if err := rootCmd.Execute(); err != nil {
+func testCACliServeSpiffeHelp(t *testing.T, env *testEnv) {
+	env.resetCmd()
+	if err := env.exec("ca", "serve-spiffe", "--help"); err != nil {
 		t.Fatalf("ca serve-spiffe --help failed: %v", err)
 	}
 
-	out := buf.String()
+	out := env.out.String()
 	for _, expected := range []string{"--socket", "--vsock-port", "--trust-domain", "--rate-limit", "--policy"} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("expected %s flag in ca serve-spiffe help output", expected)
@@ -312,17 +286,15 @@ func TestCACliInit_BroadDomainRequirement(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 
 	// Broad domain .local without --allow-broad-domains must fail closed
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--permitted-dns", ".local"})
-	if err := rootCmd.Execute(); err == nil {
-		t.Fatalf("expected ca init to fail without --allow-broad-domains for .local, out=%s, err=%s", outBuf.String(), errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("ca", "init", "--permitted-dns", ".local"); err == nil {
+		t.Fatalf("expected ca init to fail without --allow-broad-domains for .local, out=%s, err=%s", env.out.String(), env.err.String())
 	}
 
 	// Broad domain with --allow-broad-domains succeeds
-	outBuf, errBuf = setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--permitted-dns", ".local", "--allow-broad-domains"})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("expected ca init to succeed with --allow-broad-domains, got: %v, err=%s", err, errBuf.String())
+	env = newTestEnv()
+	if err := env.exec("ca", "init", "--permitted-dns", ".local", "--allow-broad-domains"); err != nil {
+		t.Fatalf("expected ca init to succeed with --allow-broad-domains, got: %v, err=%s", err, env.err.String())
 	}
 }
 
@@ -347,22 +319,20 @@ func TestCACliDeriveBridgeToken(t *testing.T) {
 	deriver, _ := spiffe.NewBridgeTokenDeriver(masterKey)
 	expectedToken := deriver.DeriveToken(4)
 
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "derive-bridge-token", "--cid", "4", "--ca-dir", caDir})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("ca derive-bridge-token failed: %v, err: %s", err, errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("ca", "derive-bridge-token", "--cid", "4", "--ca-dir", caDir); err != nil {
+		t.Fatalf("ca derive-bridge-token failed: %v, err: %s", err, env.err.String())
 	}
 
-	derivedOutput := strings.TrimSpace(outBuf.String())
+	derivedOutput := strings.TrimSpace(env.out.String())
 	if derivedOutput != expectedToken {
 		t.Fatalf("expected token %q, got %q", expectedToken, derivedOutput)
 	}
 
 	// Test CID < 3 rejected
-	outBuf, errBuf = setupTest()
-	rootCmd.SetArgs([]string{"ca", "derive-bridge-token", "--cid", "2", "--ca-dir", caDir})
-	if err := rootCmd.Execute(); err == nil {
-		t.Fatalf("expected CID 2 to be rejected, got success with token %q", outBuf.String())
+	env = newTestEnv()
+	if err := env.exec("ca", "derive-bridge-token", "--cid", "2", "--ca-dir", caDir); err == nil {
+		t.Fatalf("expected CID 2 to be rejected, got success with token %q", env.out.String())
 	}
 }
 
@@ -371,17 +341,15 @@ func TestCACliInit_TrustValidationFailsClosed(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 
 	// ca init --trust with invalid supernet CIDR must fail closed
-	outBuf, errBuf := setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--trust", "--permitted-ip", "0.0.0.0/0"})
-	if err := rootCmd.Execute(); err == nil {
-		t.Fatalf("expected ca init --trust with 0.0.0.0/0 to fail closed, out=%s, err=%s", outBuf.String(), errBuf.String())
+	env := newTestEnv()
+	if err := env.exec("ca", "init", "--trust", "--permitted-ip", "0.0.0.0/0"); err == nil {
+		t.Fatalf("expected ca init --trust with 0.0.0.0/0 to fail closed, out=%s, err=%s", env.out.String(), env.err.String())
 	}
 
 	// ca init --trust with public IP range must fail closed
-	outBuf, errBuf = setupTest()
-	rootCmd.SetArgs([]string{"ca", "init", "--trust", "--permitted-ip", "8.8.8.0/24"})
-	if err := rootCmd.Execute(); err == nil {
-		t.Fatalf("expected ca init --trust with 8.8.8.0/24 to fail closed, out=%s, err=%s", outBuf.String(), errBuf.String())
+	env = newTestEnv()
+	if err := env.exec("ca", "init", "--trust", "--permitted-ip", "8.8.8.0/24"); err == nil {
+		t.Fatalf("expected ca init --trust with 8.8.8.0/24 to fail closed, out=%s, err=%s", env.out.String(), env.err.String())
 	}
 }
 
@@ -402,18 +370,45 @@ func TestCACliDeriveBridgeToken_FromKeychain(t *testing.T) {
 	deriver, _ := spiffe.NewBridgeTokenDeriver(masterKey)
 	expectedToken := deriver.DeriveToken(5)
 
-	outBuf, errBuf := setupTest()
+	env := newTestEnv()
 	// Pre-seed mock keychain with secretBridgeKey
-	_ = ls.SetWithContext(secretBridgeKey, masterKey, time.Now().Add(time.Hour), false, "token", "locksmith-spiffe", "", nil)
+	_ = env.app.Locksmith.SetWithContext(secretBridgeKey, masterKey, time.Now().Add(time.Hour), false, "token", "locksmith-spiffe", "", nil)
 
 	// derive-bridge-token without a disk key file must succeed via keychain
-	rootCmd.SetArgs([]string{"ca", "derive-bridge-token", "--cid", "5", "--ca-dir", caDir})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("expected ca derive-bridge-token from keychain to succeed: %v, err: %s", err, errBuf.String())
+	if err := env.exec("ca", "derive-bridge-token", "--cid", "5", "--ca-dir", caDir); err != nil {
+		t.Fatalf("expected ca derive-bridge-token from keychain to succeed: %v, err: %s", err, env.err.String())
 	}
 
-	derivedOutput := strings.TrimSpace(outBuf.String())
+	derivedOutput := strings.TrimSpace(env.out.String())
 	if derivedOutput != expectedToken {
 		t.Fatalf("expected token %q, got %q", expectedToken, derivedOutput)
+	}
+}
+
+func TestCAInitDoesNotAcceptForceUnconstrainedFlag(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	env := newTestEnv()
+	if err := env.exec("ca", "init", "--trust", "--force-unconstrained"); err == nil {
+		t.Fatalf("expected ca init to reject --force-unconstrained flag (belongs to ca trust)")
+	}
+}
+
+func TestCAServeSpiffeRejectsOverflowCID(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	if ^uint(0)>>32 == 0 {
+		t.Skip("64-bit uint required to test > MaxUint32 overflow")
+	}
+
+	env := newTestEnv()
+	err := env.exec("ca", "serve-spiffe", "--allowed-cid", "4294967299")
+	if err == nil {
+		t.Fatalf("expected --allowed-cid > MaxUint32 to fail closed")
+	}
+	if !strings.Contains(err.Error(), "invalid --allowed-cid") {
+		t.Fatalf("expected invalid --allowed-cid error, got: %v", err)
 	}
 }

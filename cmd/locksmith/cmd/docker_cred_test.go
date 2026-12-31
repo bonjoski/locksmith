@@ -49,15 +49,15 @@ func (b *dockerTestBackend) List(service string, useBiometrics bool, prompt stri
 }
 
 func TestDockerCred_LegacyMigration(t *testing.T) {
-	_, _ = setupTest()
-	prevLS := ls
-	t.Cleanup(func() { ls = prevLS })
+	env := newTestEnv()
+	app := env.app
 
 	backend := &dockerTestBackend{storage: make(map[string][]byte)}
 	cache := &mockCache{secrets: make(map[string]locksmith.Secret)}
-	ls = locksmith.NewWithCache(cache)
+	ls := locksmith.NewWithCache(cache)
 	ls.Backend = backend
 	ls.Service = "test-docker-cred"
+	app.Locksmith = ls
 
 	const serverURL = "https://ghcr.io"
 	legacyKey := legacyDockerSecretKeyForServer(serverURL)
@@ -79,13 +79,13 @@ func TestDockerCred_LegacyMigration(t *testing.T) {
 	if err := ls.SetWithBiometrics(legacyKey, append([]byte(nil), payload...), forever, false); err != nil {
 		t.Fatalf("seed legacy docker key: %v", err)
 	}
-	if err := saveDockerServerIndex(map[string]string{serverURL: cred.Username}); err != nil {
+	if err := saveDockerServerIndex(app, map[string]string{serverURL: cred.Username}); err != nil {
 		t.Fatalf("seed server index: %v", err)
 	}
 
 	// 1. Get must transparently read legacy SHA-256 entry, migrate to SHA-512, and remove legacy key.
 	var out bytes.Buffer
-	if err := handleDockerCredGet(strings.NewReader(serverURL), &out); err != nil {
+	if err := handleDockerCredGet(app, strings.NewReader(serverURL), &out); err != nil {
 		t.Fatalf("handleDockerCredGet on legacy SHA-256 entry failed: %v", err)
 	}
 	var got DockerCredential
@@ -106,7 +106,7 @@ func TestDockerCred_LegacyMigration(t *testing.T) {
 	if err := ls.SetWithBiometrics(legacyKey, append([]byte(nil), payload...), forever, false); err != nil {
 		t.Fatalf("re-seed legacy docker key: %v", err)
 	}
-	if err := handleDockerCredErase(strings.NewReader(serverURL)); err != nil {
+	if err := handleDockerCredErase(app, strings.NewReader(serverURL)); err != nil {
 		t.Fatalf("handleDockerCredErase failed: %v", err)
 	}
 	if _, ok := backend.storage[primaryKey]; ok {

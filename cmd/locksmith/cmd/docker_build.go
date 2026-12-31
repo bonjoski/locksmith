@@ -3,23 +3,26 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/bonjoski/locksmith/v2/pkg/buildkit"
 	"github.com/bonjoski/locksmith/v2/pkg/ux"
 	"github.com/spf13/cobra"
 )
 
-var (
-	dockerBuildSecrets     []string
-	dockerBuildUseBuildx   bool
-	dockerBuildAllowRemote bool
-)
+type dockerBuildOptions struct {
+	secrets     []string
+	useBuildx   bool
+	allowRemote bool
+}
 
-var dockerBuildCmd = &cobra.Command{
-	Use:     "docker-build --secret <id>=<vault-key> [--secret ...] [--buildx] [--allow-remote-daemon] -- [docker build args...]",
-	GroupID: GroupExecution,
-	Short:   "[Human-Interactive] Run Docker BuildKit with ephemeral --mount=type=secret injection (zero disk residue)",
-	Long: `Execute 'DOCKER_BUILDKIT=1 docker build' with secrets leased from Locksmith's
+func newDockerBuildCmd(app *App) *cobra.Command {
+	opts := &dockerBuildOptions{}
+	cmd := &cobra.Command{
+		Use:     "docker-build --secret <id>=<vault-key> [--secret ...] [--buildx] [--allow-remote-daemon] -- [docker build args...]",
+		GroupID: GroupExecution,
+		Short:   "[Human-Interactive] Run Docker BuildKit with ephemeral --mount=type=secret injection (zero disk residue)",
+		Long: `Execute 'DOCKER_BUILDKIT=1 docker build' with secrets leased from Locksmith's
 amortized biometric session and exposed exclusively via BuildKit ephemeral
 '--secret id=<id>,env=LOCKSMITH_BK_<N>' mounts.
 
@@ -29,35 +32,22 @@ smuggling is rejected fail-closed.
 
 Example:
   locksmith docker-build --secret aws_key=aws/prod/secret_access_key -- -t myapp:v1 .`,
-	PreRun: func(cmd *cobra.Command, args []string) {
-		if ls != nil && ls.Options.AuditIdentity == "" {
-			ls.Options.AuditIdentity = "cli:docker-build"
-		}
-	},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		defer resetDockerBuildFlags(cmd)
-		return executeDockerBuildCmd(cmd, args)
-	},
-}
-
-func resetDockerBuildFlags(cmd *cobra.Command) {
-	dockerBuildSecrets = nil
-	dockerBuildUseBuildx = false
-	dockerBuildAllowRemote = false
-	if cmd != nil {
-		if f := cmd.Flags().Lookup("secret"); f != nil {
-			f.Changed = false
-		}
-		if f := cmd.Flags().Lookup("buildx"); f != nil {
-			f.Changed = false
-		}
-		if f := cmd.Flags().Lookup("allow-remote-daemon"); f != nil {
-			f.Changed = false
-		}
+		PreRun: func(cmd *cobra.Command, args []string) {
+			if app.Locksmith != nil && app.Locksmith.Options.AuditIdentity == "" {
+				app.Locksmith.Options.AuditIdentity = "cli:docker-build"
+			}
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return executeDockerBuildCmd(app, opts, cmd, args)
+		},
 	}
+	cmd.Flags().StringArrayVar(&opts.secrets, "secret", nil, "BuildKit secret mapping <id>=<vault-key> (repeatable)")
+	cmd.Flags().BoolVar(&opts.useBuildx, "buildx", false, "Invoke 'docker buildx build' instead of 'docker build'")
+	cmd.Flags().BoolVar(&opts.allowRemote, "allow-remote-daemon", false, "Explicitly permit non-local DOCKER_HOST endpoints")
+	return cmd
 }
 
-func mapBuildKitError(err error, exitCode int) error {
+func mapBuildKitError(app *App, err error, exitCode int) error {
 	if errors.Is(err, buildkit.ErrInvalidSecretSpec) ||
 		errors.Is(err, buildkit.ErrDuplicateSecretID) ||
 		errors.Is(err, buildkit.ErrBuildArgSecretSmuggling) ||
@@ -84,7 +74,7 @@ func mapBuildKitError(err error, exitCode int) error {
 			ExitCode:       127,
 		}
 	}
-	if nonInteractive && (errors.Is(err, buildkit.ErrSecretNotFoundOrUncached) || exitCode == 82) {
+	if app.NonInteractive && (errors.Is(err, buildkit.ErrSecretNotFoundOrUncached) || exitCode == 82) {
 		return &ux.FixForwardError{
 			Tool:           "locksmith",
 			Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
@@ -97,49 +87,46 @@ func mapBuildKitError(err error, exitCode int) error {
 	return err
 }
 
-func executeDockerBuildCmd(cmd *cobra.Command, args []string) error {
-	if ls == nil {
+func executeDockerBuildCmd(app *App, opts *dockerBuildOptions, cmd *cobra.Command, args []string) error {
+	if app.Locksmith == nil {
 		return fmt.Errorf("locksmith vault is not initialized")
 	}
 
-	specs := make([]buildkit.SecretSpec, 0, len(dockerBuildSecrets))
-	for _, raw := range dockerBuildSecrets {
+	specs := make([]buildkit.SecretSpec, 0, len(opts.secrets))
+	for _, raw := range opts.secrets {
 		spec, err := buildkit.ParseSecretSpec(raw)
 		if err != nil {
-			return mapBuildKitError(err, 2)
+			return mapBuildKitError(app, err, 2)
 		}
 		specs = append(specs, spec)
 	}
 
-	opts := ls.Options
-	if opts.AuditIdentity == "" {
-		opts.AuditIdentity = "cli:docker-build"
+	lsOpts := app.Locksmith.Options
+	if lsOpts.AuditIdentity == "" {
+		lsOpts.AuditIdentity = "cli:docker-build"
 	}
 
 	exitCode, err := buildkit.Run(cmd.Context(), buildkit.Options{
-		UseBuildx:         dockerBuildUseBuildx,
-		AllowRemoteDaemon: dockerBuildAllowRemote,
+		UseBuildx:         opts.useBuildx,
+		AllowRemoteDaemon: opts.allowRemote,
 		Secrets:           specs,
 		DockerArgs:        args,
 		Stdin:             cmd.InOrStdin(),
 		Stdout:            cmd.OutOrStdout(),
 		Stderr:            cmd.ErrOrStderr(),
 		Fetcher: func(vaultKey string) ([]byte, error) {
-			return ls.GetWithOptions(vaultKey, opts)
+			return app.Locksmith.GetWithOptions(vaultKey, lsOpts)
 		},
 	})
 	if err != nil {
-		return mapBuildKitError(err, exitCode)
+		return mapBuildKitError(app, err, exitCode)
 	}
 	if exitCode != 0 {
-		exitFunc(exitCode)
+		exit := app.ExitFunc
+		if exit == nil {
+			exit = os.Exit
+		}
+		exit(exitCode)
 	}
 	return nil
-}
-
-func init() {
-	rootCmd.AddCommand(dockerBuildCmd)
-	dockerBuildCmd.Flags().StringArrayVar(&dockerBuildSecrets, "secret", nil, "BuildKit secret mapping <id>=<vault-key> (repeatable)")
-	dockerBuildCmd.Flags().BoolVar(&dockerBuildUseBuildx, "buildx", false, "Invoke 'docker buildx build' instead of 'docker build'")
-	dockerBuildCmd.Flags().BoolVar(&dockerBuildAllowRemote, "allow-remote-daemon", false, "Explicitly permit non-local DOCKER_HOST endpoints")
 }

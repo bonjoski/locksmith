@@ -21,41 +21,44 @@ type AWSCredentialProcessResponse struct {
 	Expiration      string `json:"Expiration,omitempty"`
 }
 
-var awsCredsTTLSeconds int
-
-var awsCredsCmd = &cobra.Command{
-	Use:     "aws-creds <profile>",
-	GroupID: GroupPlugins,
-	Short:   "[Plugin: Raw-Stdout] Emit AWS CLI credential_process JSON backed by Locksmith",
-	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		profile := strings.TrimSpace(args[0])
-		if profile == "" || strings.ContainsAny(profile, "/\\\x00 \t\r\n") || strings.Contains(profile, "..") {
-			return fmt.Errorf("invalid AWS profile name %q", args[0])
-		}
-
-		resp, err := resolveAWSCredsForProfile(profile, time.Duration(awsCredsTTLSeconds)*time.Second)
-		if err != nil {
-			if nonInteractive {
-				return &ux.FixForwardError{
-					Tool:           "locksmith",
-					Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
-					Summary:        fmt.Sprintf("AWS profile %q credentials unavailable in non-interactive mode: %v", profile, err),
-					RemediationCmd: "locksmith step-up",
-					WhyOneLiner:    biometricNonInteractiveWhy,
-					ExitCode:       82,
-				}
+func newAWSCredsCmd(app *App) *cobra.Command {
+	var ttlSeconds int
+	cmd := &cobra.Command{
+		Use:     "aws-creds <profile>",
+		GroupID: GroupPlugins,
+		Short:   "[Plugin: Raw-Stdout] Emit AWS CLI credential_process JSON backed by Locksmith",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(args[0])
+			if profile == "" || strings.ContainsAny(profile, "/\\\x00 \t\r\n") || strings.Contains(profile, "..") {
+				return fmt.Errorf("invalid AWS profile name %q", args[0])
 			}
-			return err
-		}
 
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
-		return enc.Encode(resp)
-	},
+			resp, err := resolveAWSCredsForProfile(app.Locksmith, profile, time.Duration(ttlSeconds)*time.Second)
+			if err != nil {
+				if app.NonInteractive {
+					return &ux.FixForwardError{
+						Tool:           "locksmith",
+						Code:           "ERR_BIOMETRIC_INTERACTION_REQUIRED",
+						Summary:        fmt.Sprintf("AWS profile %q credentials unavailable in non-interactive mode: %v", profile, err),
+						RemediationCmd: "locksmith step-up",
+						WhyOneLiner:    biometricNonInteractiveWhy,
+						ExitCode:       82,
+					}
+				}
+				return err
+			}
+
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetEscapeHTML(false)
+			return enc.Encode(resp)
+		},
+	}
+	cmd.Flags().IntVar(&ttlSeconds, "ttl", 300, "Advertised credential expiration window in seconds")
+	return cmd
 }
 
-func tryResolveAWSCredsJSON(profile string, ttl time.Duration, opts locksmith.Options) *AWSCredentialProcessResponse {
+func tryResolveAWSCredsJSON(ls *locksmith.Locksmith, profile string, ttl time.Duration, opts locksmith.Options) *AWSCredentialProcessResponse {
 	blob, err := ls.GetWithOptions("aws/"+profile, opts)
 	if err != nil || len(blob) == 0 {
 		return nil
@@ -73,7 +76,7 @@ func tryResolveAWSCredsJSON(profile string, ttl time.Duration, opts locksmith.Op
 	return &parsed
 }
 
-func resolveAWSCredsForProfile(profile string, ttl time.Duration) (*AWSCredentialProcessResponse, error) {
+func resolveAWSCredsForProfile(ls *locksmith.Locksmith, profile string, ttl time.Duration) (*AWSCredentialProcessResponse, error) {
 	if ls == nil {
 		return nil, fmt.Errorf("locksmith vault is not initialized")
 	}
@@ -87,7 +90,7 @@ func resolveAWSCredsForProfile(profile string, ttl time.Duration) (*AWSCredentia
 	}
 
 	// Option 1: Single JSON secret stored at aws/<profile>
-	if parsed := tryResolveAWSCredsJSON(profile, ttl, opts); parsed != nil {
+	if parsed := tryResolveAWSCredsJSON(ls, profile, ttl, opts); parsed != nil {
 		return parsed, nil
 	}
 
@@ -117,9 +120,4 @@ func resolveAWSCredsForProfile(profile string, ttl time.Duration) (*AWSCredentia
 	}
 
 	return resp, nil
-}
-
-func init() {
-	rootCmd.AddCommand(awsCredsCmd)
-	awsCredsCmd.Flags().IntVar(&awsCredsTTLSeconds, "ttl", 300, "Advertised credential expiration window in seconds")
 }

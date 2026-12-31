@@ -44,8 +44,8 @@ func (m *mockRotateCLIBackend) List(service string, useBiometrics bool, prompt s
 }
 
 func TestCLIRotateCommand(t *testing.T) {
-	_, _ = setupTest()
-	rotateAll = false // Reset global flag state to prevent test pollution
+	env := newTestEnv()
+	ls := env.app.Locksmith
 
 	mb := &mockRotateCLIBackend{secrets: make(map[string][]byte)}
 	ls.Backend = mb
@@ -89,7 +89,7 @@ func TestCLIRotateCommand(t *testing.T) {
 		_ = ls.Cache.Set(key, s, time.Hour)
 	}
 
-	cfg.Rotation = []locksmith.RotationRule{
+	env.app.Config.Rotation = []locksmith.RotationRule{
 		{
 			Secret:           "db/*",
 			SecretType:       "password",
@@ -100,9 +100,7 @@ func TestCLIRotateCommand(t *testing.T) {
 	}
 
 	// 2. Execute rotate --all
-	rootCmd.SetArgs([]string{"rotate", "--all"})
-	err := rootCmd.Execute()
-	if err != nil {
+	if err := env.exec("rotate", "--all"); err != nil {
 		t.Fatalf("Execute 'rotate --all' failed: %v", err)
 	}
 
@@ -119,9 +117,8 @@ func TestCLIRotateCommand(t *testing.T) {
 	}
 
 	// 3. Force rotate a specific key
-	rootCmd.SetArgs([]string{"rotate", "db/valid-key"})
-	err = rootCmd.Execute()
-	if err != nil {
+	env.resetCmd()
+	if err := env.exec("rotate", "db/valid-key"); err != nil {
 		t.Fatalf("Execute 'rotate db/valid-key' failed: %v", err)
 	}
 
@@ -133,13 +130,8 @@ func TestCLIRotateCommand(t *testing.T) {
 }
 
 func TestCLIRotateCommandNoArgsError(t *testing.T) {
-	_, _ = setupTest()
-	rotateAll = false // Reset global flag state to prevent test pollution
-
-	// Should return error if no key and no --all flag is passed
-	rootCmd.SetArgs([]string{"rotate"})
-	err := rootCmd.Execute()
-	if err == nil {
+	env := newTestEnv()
+	if err := env.exec("rotate"); err == nil {
 		t.Fatal("Expected rotate command to fail without args or --all flag, but it succeeded")
 	}
 }

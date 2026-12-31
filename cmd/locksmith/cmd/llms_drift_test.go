@@ -5,15 +5,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
-func assertRootGroupsRegistered(t *testing.T) {
+func assertRootGroupsRegistered(t *testing.T, root *cobra.Command) {
 	t.Helper()
 	wantGroups := map[string]bool{
 		GroupCoreSecrets: false, GroupExecution: false, GroupPlugins: false,
 		GroupIdentity: false, GroupDiagnostics: false,
 	}
-	for _, g := range rootCmd.Groups() {
+	for _, g := range root.Groups() {
 		if _, ok := wantGroups[g.ID]; ok {
 			wantGroups[g.ID] = true
 		}
@@ -25,10 +27,10 @@ func assertRootGroupsRegistered(t *testing.T) {
 	}
 }
 
-func assertSubcommandsInLLMsTxt(t *testing.T, doc string) {
+func assertSubcommandsInLLMsTxt(t *testing.T, root *cobra.Command, doc string) {
 	t.Helper()
 	checked := 0
-	for _, c := range rootCmd.Commands() {
+	for _, c := range root.Commands() {
 		if c.Hidden || c.Name() == "help" || c.Name() == "completion" {
 			continue
 		}
@@ -55,8 +57,9 @@ func TestLLMsTxtMatchesCobraCommands(t *testing.T) {
 	}
 	doc := string(raw)
 
-	assertRootGroupsRegistered(t)
-	assertSubcommandsInLLMsTxt(t, doc)
+	root := NewRootCmd(NewApp(""))
+	assertRootGroupsRegistered(t, root)
+	assertSubcommandsInLLMsTxt(t, root, doc)
 
 	for _, mcpTool := range []string{"locksmith_checkout_lease", "locksmith_list_secrets", "locksmith_get_secret"} {
 		if !strings.Contains(doc, mcpTool) {

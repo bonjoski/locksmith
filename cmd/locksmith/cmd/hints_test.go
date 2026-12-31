@@ -10,8 +10,9 @@ import (
 )
 
 func collectLiveTopLevelCommands() map[string]bool {
+	root := NewRootCmd(NewApp(""))
 	live := map[string]bool{"help": true, "completion": true}
-	for _, c := range rootCmd.Commands() {
+	for _, c := range root.Commands() {
 		live[c.Name()] = true
 		for _, alias := range c.Aliases {
 			live[alias] = true

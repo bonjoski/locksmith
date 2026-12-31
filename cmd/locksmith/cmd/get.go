@@ -9,51 +9,55 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	jsonOutput bool
-	noNewline  bool
-)
+func runGetCmd(app *App, noNewline bool, cmd *cobra.Command, args []string) error {
+	key := args[0]
 
-var getCmd = &cobra.Command{
-	Use:     "get <key>",
-	GroupID: GroupCoreSecrets,
-	Short:   "[Human-Interactive] Retrieve a secret value from the biometric vault",
-	Args:  cobra.ExactArgs(1),
-	PreRun: func(cmd *cobra.Command, args []string) {
-		if ls != nil && ls.Options.AuditIdentity == "" {
-			ls.Options.AuditIdentity = "cli:get"
+	secret, err := app.Locksmith.GetWithMetadata(key)
+	if err != nil {
+		return fmt.Errorf("error retrieving secret: %w", err)
+	}
+	defer secret.Zero()
+
+	if app.JSONOutput {
+		return outputJSON(key, secret, app.Config)
+	}
+
+	if app.Config.Notifications.ShowOnGet {
+		notifier := locksmith.NewNotifier(app.Config)
+		notifier.NotifyExpiration(key, secret)
+	}
+
+	if noNewline {
+		if _, err := fmt.Fprint(cmd.OutOrStdout(), string(secret.Value)); err != nil {
+			return err
 		}
-	},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		key := args[0]
-
-		secret, err := ls.GetWithMetadata(key)
-		if err != nil {
-			return fmt.Errorf("error retrieving secret: %w", err)
+	} else {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(secret.Value)); err != nil {
+			return err
 		}
-		defer secret.Zero()
+	}
 
-		if jsonOutput {
-			return outputJSON(key, secret, cfg)
-		}
+	return nil
+}
 
-		if cfg.Notifications.ShowOnGet {
-			notifier := locksmith.NewNotifier(cfg)
-			notifier.NotifyExpiration(key, secret)
-		}
-
-		if noNewline {
-			if _, err := fmt.Fprint(cmd.OutOrStdout(), string(secret.Value)); err != nil {
-				return err
+func newGetCmd(app *App) *cobra.Command {
+	var noNewline bool
+	cmd := &cobra.Command{
+		Use:     "get <key>",
+		GroupID: GroupCoreSecrets,
+		Short:   "[Human-Interactive] Retrieve a secret value from the biometric vault",
+		Args:    cobra.ExactArgs(1),
+		PreRun: func(cmd *cobra.Command, args []string) {
+			if app.Locksmith != nil && app.Locksmith.Options.AuditIdentity == "" {
+				app.Locksmith.Options.AuditIdentity = "cli:get"
 			}
-		} else {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(secret.Value)); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	},
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runGetCmd(app, noNewline, cmd, args)
+		},
+	}
+	cmd.Flags().BoolVarP(&noNewline, "no-newline", "n", false, "Do not print a trailing newline")
+	return cmd
 }
 
 func outputJSON(key string, secret *locksmith.Secret, config *locksmith.Config) error {
@@ -76,9 +80,4 @@ func outputJSON(key string, secret *locksmith.Secret, config *locksmith.Config) 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(output)
-}
-
-func init() {
-	rootCmd.AddCommand(getCmd)
-	getCmd.Flags().BoolVarP(&noNewline, "no-newline", "n", false, "Do not print a trailing newline")
 }

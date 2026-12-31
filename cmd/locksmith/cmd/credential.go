@@ -11,39 +11,41 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var credentialCmd = &cobra.Command{
-	Use:     "credential <get|store|erase>",
-	GroupID: GroupPlugins,
-	Short:   "[Plugin: Raw-Stdout] Git credential helper capability",
-	Long:    "Acts as a Git credential helper by reading key=value pairs from stdin and returning matching credentials on stdout.",
-	Args:    cobra.ExactArgs(1),
-	PreRun: func(cmd *cobra.Command, args []string) {
-		if ls != nil && ls.Options.AuditIdentity == "" {
-			ls.Options.AuditIdentity = "git-credential"
-		}
-		// No special OnlyCached mode needed - cache expiry will trigger biometric refresh
-		// which is acceptable UX (once per hour). This prevents the bug where expired cache
-		// caused git to prompt for password re-entry when credential was already in keychain.
-	},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		action := strings.ToLower(args[0])
+func newCredentialCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:     "credential <get|store|erase>",
+		GroupID: GroupPlugins,
+		Short:   "[Plugin: Raw-Stdout] Git credential helper capability",
+		Long:    "Acts as a Git credential helper by reading key=value pairs from stdin and returning matching credentials on stdout.",
+		Args:    cobra.ExactArgs(1),
+		PreRun: func(cmd *cobra.Command, args []string) {
+			if app.Locksmith != nil && app.Locksmith.Options.AuditIdentity == "" {
+				app.Locksmith.Options.AuditIdentity = "git-credential"
+			}
+			// No special OnlyCached mode needed - cache expiry will trigger biometric refresh
+			// which is acceptable UX (once per hour). This prevents the bug where expired cache
+			// caused git to prompt for password re-entry when credential was already in keychain.
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			action := strings.ToLower(args[0])
 
-		inputs, err := readGitCredentialInput(cmd.InOrStdin())
-		if err != nil {
-			return fmt.Errorf("error reading git credential input: %w", err)
-		}
+			inputs, err := readGitCredentialInput(cmd.InOrStdin())
+			if err != nil {
+				return fmt.Errorf("error reading git credential input: %w", err)
+			}
 
-		switch action {
-		case "get":
-			return handleGet(cmd, inputs)
-		case "store":
-			return handleStore(cmd, inputs)
-		case "erase":
-			return handleErase(cmd, inputs)
-		default:
-			return fmt.Errorf("unsupported action '%s'. Supported actions: get, store, erase", action)
-		}
-	},
+			switch action {
+			case "get":
+				return handleGet(app, cmd, inputs)
+			case "store":
+				return handleStore(app, cmd, inputs)
+			case "erase":
+				return handleErase(app, cmd, inputs)
+			default:
+				return fmt.Errorf("unsupported action '%s'. Supported actions: get, store, erase", action)
+			}
+		},
+	}
 }
 
 func validateCredentialComponent(field, val string, allowEmpty bool) error {
@@ -101,7 +103,7 @@ func readGitCredentialInput(r io.Reader) (map[string]string, error) {
 	return inputs, scanner.Err()
 }
 
-func findGitUserSecret(host, username string) (*locksmith.Secret, string) {
+func findGitUserSecret(ls *locksmith.Locksmith, host, username string) (*locksmith.Secret, string) {
 	if username != "" {
 		key := fmt.Sprintf("git/%s/%s", host, username)
 		secret, err := ls.GetWithMetadata(key)
@@ -112,7 +114,7 @@ func findGitUserSecret(host, username string) (*locksmith.Secret, string) {
 	return nil, ""
 }
 
-func findGitGenericSecret(host string) (*locksmith.Secret, string) {
+func findGitGenericSecret(ls *locksmith.Locksmith, host string) (*locksmith.Secret, string) {
 	key := fmt.Sprintf("git/%s", host)
 	secret, err := ls.GetWithMetadata(key)
 	if err == nil && secret != nil && len(secret.Value) > 0 {
@@ -121,7 +123,7 @@ func findGitGenericSecret(host string) (*locksmith.Secret, string) {
 	return nil, ""
 }
 
-func findGitIntegrationSecret(host string) (*locksmith.Secret, string) {
+func findGitIntegrationSecret(ls *locksmith.Locksmith, host string) (*locksmith.Secret, string) {
 	switch host {
 	case "github.com":
 		key := "github/gh/token"
@@ -139,7 +141,7 @@ func findGitIntegrationSecret(host string) (*locksmith.Secret, string) {
 	return nil, ""
 }
 
-func findGitSingleUserSecret(host string) (*locksmith.Secret, string, string) {
+func findGitSingleUserSecret(ls *locksmith.Locksmith, host string) (*locksmith.Secret, string, string) {
 	keys, err := ls.ListKeyNames()
 	if err != nil {
 		return nil, "", ""
@@ -161,7 +163,7 @@ func findGitSingleUserSecret(host string) (*locksmith.Secret, string, string) {
 	return nil, "", ""
 }
 
-func handleGet(cmd *cobra.Command, inputs map[string]string) error {
+func handleGet(app *App, cmd *cobra.Command, inputs map[string]string) error {
 	if err := validateGitCredentialInputs(inputs); err != nil {
 		return err
 	}
@@ -172,22 +174,22 @@ func handleGet(cmd *cobra.Command, inputs map[string]string) error {
 	var matchedKey string
 
 	// 1. Try git/<host>/<username> if username is provided
-	matchedSecret, matchedKey = findGitUserSecret(host, username)
+	matchedSecret, matchedKey = findGitUserSecret(app.Locksmith, host, username)
 
 	// 2. Try git/<host>
 	if matchedSecret == nil {
-		matchedSecret, matchedKey = findGitGenericSecret(host)
+		matchedSecret, matchedKey = findGitGenericSecret(app.Locksmith, host)
 	}
 
 	// 3. Fallbacks
 	if matchedSecret == nil {
-		matchedSecret, matchedKey = findGitIntegrationSecret(host)
+		matchedSecret, matchedKey = findGitIntegrationSecret(app.Locksmith, host)
 	}
 
 	// 4. Try matching multiple git/<host>/<some_username> keys if username is empty
 	if matchedSecret == nil && username == "" {
 		var matchedUser string
-		matchedSecret, matchedKey, matchedUser = findGitSingleUserSecret(host)
+		matchedSecret, matchedKey, matchedUser = findGitSingleUserSecret(app.Locksmith, host)
 		if matchedSecret != nil {
 			username = matchedUser
 		}
@@ -222,7 +224,7 @@ func handleGet(cmd *cobra.Command, inputs map[string]string) error {
 	return nil
 }
 
-func handleStore(cmd *cobra.Command, inputs map[string]string) error {
+func handleStore(app *App, _ *cobra.Command, inputs map[string]string) error {
 	if err := validateGitCredentialInputs(inputs); err != nil {
 		return err
 	}
@@ -246,7 +248,7 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 	}
 
 	// Check if credential already exists
-	existing, err := ls.GetWithMetadata(key)
+	existing, err := app.Locksmith.GetWithMetadata(key)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve credential for '%s': %w (if not yet stored, run: locksmith add %s <username> --git)", host, err, host)
 	}
@@ -276,7 +278,7 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 		if inputs["path"] != "" {
 			secret.Metadata["path"] = inputs["path"]
 		}
-		return ls.Cache.Set(key, secret, locksmith.DefaultCacheTTL)
+		return app.Locksmith.Cache.Set(key, secret, locksmith.DefaultCacheTTL)
 	}
 
 	// Credential exists but value changed - update it
@@ -291,11 +293,11 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 		metadata["path"] = inputs["path"]
 	}
 
-	err = ls.SetWithContext(
+	err = app.Locksmith.SetWithContext(
 		key,
 		[]byte(password),
 		existing.ExpiresAt, // preserve existing expiration
-		globalBiometricReqs,
+		app.BiometricReqs,
 		locksmith.SecretTypePassword,
 		"git",
 		fmt.Sprintf("%s://%s", protocol, host),
@@ -308,7 +310,7 @@ func handleStore(cmd *cobra.Command, inputs map[string]string) error {
 	return nil
 }
 
-func handleErase(cmd *cobra.Command, inputs map[string]string) error {
+func handleErase(app *App, _ *cobra.Command, inputs map[string]string) error {
 	if err := validateGitCredentialInputs(inputs); err != nil {
 		return err
 	}
@@ -321,7 +323,7 @@ func handleErase(cmd *cobra.Command, inputs map[string]string) error {
 		keysToDelete = append(keysToDelete, key)
 	} else {
 		keysToDelete = append(keysToDelete, fmt.Sprintf("git/%s", host))
-		keys, err := ls.List()
+		keys, err := app.Locksmith.List()
 		if err == nil {
 			prefix := fmt.Sprintf("git/%s/", host)
 			for k := range keys {
@@ -334,17 +336,13 @@ func handleErase(cmd *cobra.Command, inputs map[string]string) error {
 
 	for _, k := range keysToDelete {
 		// Check if it exists first
-		secret, err := ls.GetWithMetadata(k)
+		secret, err := app.Locksmith.GetWithMetadata(k)
 		if err == nil && secret != nil {
-			if err := ls.Delete(k); err != nil {
+			if err := app.Locksmith.Delete(k); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to delete key %s: %v\n", k, err)
 			}
 		}
 	}
 
 	return nil
-}
-
-func init() {
-	rootCmd.AddCommand(credentialCmd)
 }

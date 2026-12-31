@@ -13,254 +13,248 @@ import (
 	"golang.org/x/term"
 )
 
-var secretType string
-var ownerApplication string
-var sourceURL string
-var addGit bool
-var expiresIn string
-
 const defaultAddTTL = 30 * 24 * time.Hour
 
-var addCmd = &cobra.Command{
-	Use:     "add <key> <secret>",
-	GroupID: GroupCoreSecrets,
-	Short:   "[Human-Interactive] Store a secret in the biometric vault",
-	Long:    "Store a secret.\n\nIf key/secret args are omitted, locksmith prompts interactively. During interactive add,\noptional rotation metadata is also prompted:\n- secret type: password | api_key | oauth_token | token\n- owner app: provider/application identifier (for example: github, gitlab)\n- source URL: rotation endpoint URL\n\nAll metadata fields are optional and may be left blank.",
-	Example: "  locksmith add my/key my-secret\n  locksmith add my/key my-secret --type oauth_token --owner-app github --source-url https://api.github.com\n  locksmith add\n  locksmith add github.com myuser --git",
-	Args:    cobra.MaximumNArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if addGit {
-			host := ""
-			username := ""
-			password := ""
-
-			reader := bufio.NewReader(cmd.InOrStdin())
-
-			if len(args) > 0 {
-				host = args[0]
-			}
-			if len(args) > 1 {
-				username = args[1]
-			}
-
-			if host == "" {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Git host (e.g. github.com): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading git host: %w", err)
-				}
-				host = strings.TrimSpace(input)
-			}
-			if host == "" {
-				return fmt.Errorf("git host cannot be empty")
-			}
-			if err := validateCredentialComponent("host", host, false); err != nil {
-				return err
-			}
-
-			// If username was not provided as arg, prompt for it
-			if len(args) < 2 {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Git username (optional): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading git username: %w", err)
-				}
-				username = strings.TrimSpace(input)
-			}
-			if err := validateCredentialComponent("username", username, true); err != nil {
-				return err
-			}
-
-			// Prompt for password/token
-			_, _ = fmt.Fprint(cmd.OutOrStdout(), "Password/Token: ")
-			if term.IsTerminal(int(os.Stdin.Fd())) {
-				secretInput, err := term.ReadPassword(int(os.Stdin.Fd()))
-				if err != nil {
-					return fmt.Errorf("error reading password/token: %w", err)
-				}
-				password = string(secretInput)
-				slice.ExplicitBzero(secretInput)
-				_, _ = fmt.Fprintln(cmd.OutOrStdout())
-			} else {
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading password/token: %w", err)
-				}
-				password = strings.TrimRight(input, "\r\n")
-			}
-			if password == "" {
-				return fmt.Errorf("password/token cannot be empty")
-			}
-			if err := validateCredentialOutputLine("password", password); err != nil {
-				return err
-			}
-
-			// Construct key
-			var key string
-			if username != "" {
-				key = fmt.Sprintf("git/%s/%s", host, username)
-			} else {
-				key = fmt.Sprintf("git/%s", host)
-			}
-
-			secretBytes := []byte(password)
-			defer slice.ExplicitBzero(secretBytes)
-
-			metadata := map[string]string{
-				"protocol": "https",
-				"host":     host,
-			}
-			if username != "" {
-				metadata["username"] = username
-			}
-
-			// Determine expiration: custom --expires-in or default 30 days
-			var expiresAt time.Time
-			if expiresIn != "" {
-				duration, err := locksmith.ParseDuration(expiresIn)
-				if err != nil {
-					return fmt.Errorf("invalid --expires-in value: %w", err)
-				}
-				expiresAt = time.Now().Add(duration)
-			} else {
-				// Default: 30 days for git credentials
-				expiresAt = time.Now().Add(defaultAddTTL)
-			}
-
-			if err := ls.SetWithContext(
-				key,
-				secretBytes,
-				expiresAt,
-				globalBiometricReqs,
-				locksmith.SecretTypePassword,
-				"git",
-				fmt.Sprintf("https://%s", host),
-				metadata,
-			); err != nil {
-				return fmt.Errorf("error saving git secret: %w", err)
-			}
-
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Successfully saved git credential '%s' (expires at %v)\n", key, expiresAt.Format(time.RFC822))
-			return nil
-		}
-
-		key := ""
-		secret := ""
-		promptMode := false
-
-		if len(args) > 0 {
-			key = args[0]
-		}
-		if len(args) > 1 {
-			secret = args[1]
-		}
-
-		reader := bufio.NewReader(cmd.InOrStdin())
-		if key == "" {
-			promptMode = true
-			_, _ = fmt.Fprint(cmd.OutOrStdout(), "Key: ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				return fmt.Errorf("error reading key: %w", err)
-			}
-			key = strings.TrimSpace(input)
-		}
-
-		if secret == "" {
-			promptMode = true
-			_, _ = fmt.Fprint(cmd.OutOrStdout(), "Secret: ")
-
-			// Use masked input if stdin is a terminal, otherwise fall back to normal input (for tests)
-			if term.IsTerminal(int(os.Stdin.Fd())) {
-				secretInput, err := term.ReadPassword(int(os.Stdin.Fd()))
-				if err != nil {
-					return fmt.Errorf("error reading secret: %w", err)
-				}
-				secret = string(secretInput)
-			} else {
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading secret: %w", err)
-				}
-				secret = strings.TrimRight(input, "\r\n")
-			}
-		}
-
-		if promptMode {
-			if secretType == "" {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Secret type (optional: password|api_key|oauth_token|token): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading secret type: %w", err)
-				}
-				secretType = strings.TrimSpace(input)
-			}
-
-			if ownerApplication == "" {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Owner app (optional, example: github): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading owner app: %w", err)
-				}
-				ownerApplication = strings.TrimSpace(input)
-			}
-
-			if sourceURL == "" {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Source URL (optional): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("error reading source URL: %w", err)
-				}
-				sourceURL = strings.TrimSpace(input)
-			}
-		}
-
-		secretBytes := []byte(secret)
-
-		if key == "" {
-			return fmt.Errorf("key cannot be empty")
-		}
-		if len(secretBytes) == 0 {
-			return fmt.Errorf("secret cannot be empty")
-		}
-
-		// Determine expiration: custom --expires-in or default 30 days
-		expiresAt := time.Now().Add(defaultAddTTL)
-		if expiresIn != "" {
-			duration, err := locksmith.ParseDuration(expiresIn)
-			if err != nil {
-				return fmt.Errorf("invalid --expires-in value: %w", err)
-			}
-			expiresAt = time.Now().Add(duration)
-		}
-		typedSecretType := locksmith.ParseSecretType(secretType)
-		// Use SetWithContext to persist secret metadata used for rotator auto-loading.
-		if err := ls.SetWithContext(
-			key,
-			secretBytes,
-			expiresAt,
-			globalBiometricReqs,
-			typedSecretType,
-			ownerApplication,
-			sourceURL,
-			nil,
-		); err != nil {
-			return fmt.Errorf("error saving secret: %w", err)
-		}
-
-		// Zero the secret bytes after use
-		slice.ExplicitBzero(secretBytes)
-
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Successfully saved secret '%s' (expires at %v)\n", key, expiresAt.Format(time.RFC822))
-		return nil
-	},
+type addOptions struct {
+	secretType       string
+	ownerApplication string
+	sourceURL        string
+	addGit           bool
+	expiresIn        string
 }
 
-func init() {
-	rootCmd.AddCommand(addCmd)
-	addCmd.Flags().StringVar(&secretType, "type", "", "Optional secret type for rotator selection: password|api_key|oauth_token|token")
-	addCmd.Flags().StringVar(&ownerApplication, "owner-app", "", "Optional owner application/provider identifier (for example: github, gitlab)")
-	addCmd.Flags().StringVar(&sourceURL, "source-url", "", "Optional source endpoint URL used by rotator selection")
-	addCmd.Flags().BoolVar(&addGit, "git", false, "Store a Git credential (format: add <host> <username> --git)")
-	addCmd.Flags().StringVar(&expiresIn, "expires-in", "", "Expiration duration (e.g., 30d, 1y, 90d). Defaults to 30 days if not specified.")
+func newAddCmd(app *App) *cobra.Command {
+	opts := &addOptions{}
+	cmd := &cobra.Command{
+		Use:     "add <key> <secret>",
+		GroupID: GroupCoreSecrets,
+		Short:   "[Human-Interactive] Store a secret in the biometric vault",
+		Long:    "Store a secret.\n\nIf key/secret args are omitted, locksmith prompts interactively. During interactive add,\noptional rotation metadata is also prompted:\n- secret type: password | api_key | oauth_token | token\n- owner app: provider/application identifier (for example: github, gitlab)\n- source URL: rotation endpoint URL\n\nAll metadata fields are optional and may be left blank.",
+		Example: "  locksmith add my/key my-secret\n  locksmith add my/key my-secret --type oauth_token --owner-app github --source-url https://api.github.com\n  locksmith add\n  locksmith add github.com myuser --git",
+		Args:    cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAddCmd(app, opts, cmd, args)
+		},
+	}
+	cmd.Flags().StringVar(&opts.secretType, "type", "", "Optional secret type for rotator selection: password|api_key|oauth_token|token")
+	cmd.Flags().StringVar(&opts.ownerApplication, "owner-app", "", "Optional owner application/provider identifier (for example: github, gitlab)")
+	cmd.Flags().StringVar(&opts.sourceURL, "source-url", "", "Optional source endpoint URL used by rotator selection")
+	cmd.Flags().BoolVar(&opts.addGit, "git", false, "Store a Git credential (format: add <host> <username> --git)")
+	cmd.Flags().StringVar(&opts.expiresIn, "expires-in", "", "Expiration duration (e.g., 30d, 1y, 90d). Defaults to 30 days if not specified.")
+	return cmd
+}
+
+func promptTrimmedLine(reader *bufio.Reader, cmd *cobra.Command, prompt, errLabel string) (string, error) {
+	_, _ = fmt.Fprint(cmd.OutOrStdout(), prompt)
+	input, err := reader.ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("error reading %s: %w", errLabel, err)
+	}
+	return strings.TrimSpace(input), nil
+}
+
+func promptSecretInput(reader *bufio.Reader, cmd *cobra.Command, prompt, errLabel string, newlineAfterTerm bool) ([]byte, error) {
+	_, _ = fmt.Fprint(cmd.OutOrStdout(), prompt)
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		secretInput, err := term.ReadPassword(int(os.Stdin.Fd()))
+		if err != nil {
+			return nil, fmt.Errorf("error reading %s: %w", errLabel, err)
+		}
+		if newlineAfterTerm {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout())
+		}
+		return secretInput, nil
+	}
+	input, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, fmt.Errorf("error reading %s: %w", errLabel, err)
+	}
+	return []byte(strings.TrimRight(input, "\r\n")), nil
+}
+
+func promptAddMetadata(reader *bufio.Reader, cmd *cobra.Command, opts *addOptions) (secretTypeVal, ownerAppVal, sourceURLVal string, err error) {
+	secretTypeVal = opts.secretType
+	ownerAppVal = opts.ownerApplication
+	sourceURLVal = opts.sourceURL
+	if secretTypeVal == "" {
+		secretTypeVal, err = promptTrimmedLine(reader, cmd, "Secret type (optional: password|api_key|oauth_token|token): ", "secret type")
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	if ownerAppVal == "" {
+		ownerAppVal, err = promptTrimmedLine(reader, cmd, "Owner app (optional, example: github): ", "owner app")
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	if sourceURLVal == "" {
+		sourceURLVal, err = promptTrimmedLine(reader, cmd, "Source URL (optional): ", "source URL")
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	return secretTypeVal, ownerAppVal, sourceURLVal, nil
+}
+
+func resolveAddExpiry(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Now().Add(defaultAddTTL), nil
+	}
+	duration, err := locksmith.ParseDuration(raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid --expires-in value: %w", err)
+	}
+	return time.Now().Add(duration), nil
+}
+
+func runAddCmd(app *App, opts *addOptions, cmd *cobra.Command, args []string) error {
+	if opts.addGit {
+		return runAddGit(app, opts, cmd, args)
+	}
+
+	var key string
+	var secretBytes []byte
+	promptMode := false
+
+	if len(args) > 0 {
+		key = args[0]
+	}
+	if len(args) > 1 {
+		secretBytes = []byte(args[1])
+	}
+
+	reader := bufio.NewReader(cmd.InOrStdin())
+	var err error
+	if key == "" {
+		promptMode = true
+		key, err = promptTrimmedLine(reader, cmd, "Key: ", "key")
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(secretBytes) == 0 {
+		promptMode = true
+		secretBytes, err = promptSecretInput(reader, cmd, "Secret: ", "secret", false)
+		if err != nil {
+			return err
+		}
+	}
+	defer slice.ExplicitBzero(secretBytes)
+
+	secretTypeVal, ownerAppVal, sourceURLVal := opts.secretType, opts.ownerApplication, opts.sourceURL
+	if promptMode {
+		secretTypeVal, ownerAppVal, sourceURLVal, err = promptAddMetadata(reader, cmd, opts)
+		if err != nil {
+			return err
+		}
+	}
+
+	if key == "" {
+		return fmt.Errorf("key cannot be empty")
+	}
+	if len(secretBytes) == 0 {
+		return fmt.Errorf("secret cannot be empty")
+	}
+
+	expiresAt, err := resolveAddExpiry(opts.expiresIn)
+	if err != nil {
+		return err
+	}
+	typedSecretType := locksmith.ParseSecretType(secretTypeVal)
+	if err := app.Locksmith.SetWithContext(
+		key,
+		secretBytes,
+		expiresAt,
+		app.BiometricReqs,
+		typedSecretType,
+		ownerAppVal,
+		sourceURLVal,
+		nil,
+	); err != nil {
+		return fmt.Errorf("error saving secret: %w", err)
+	}
+
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Successfully saved secret '%s' (expires at %v)\n", key, expiresAt.Format(time.RFC822))
+	return nil
+}
+
+func resolveGitTarget(reader *bufio.Reader, cmd *cobra.Command, args []string) (host, username string, err error) {
+	if len(args) > 0 {
+		host = args[0]
+	}
+	if len(args) > 1 {
+		username = args[1]
+	}
+	if host == "" {
+		host, err = promptTrimmedLine(reader, cmd, "Git host (e.g. github.com): ", "git host")
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if host == "" {
+		return "", "", fmt.Errorf("git host cannot be empty")
+	}
+	if err := validateCredentialComponent("host", host, false); err != nil {
+		return "", "", err
+	}
+	if len(args) < 2 {
+		username, err = promptTrimmedLine(reader, cmd, "Git username (optional): ", "git username")
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if err := validateCredentialComponent("username", username, true); err != nil {
+		return "", "", err
+	}
+	return host, username, nil
+}
+
+func runAddGit(app *App, opts *addOptions, cmd *cobra.Command, args []string) error {
+	reader := bufio.NewReader(cmd.InOrStdin())
+	host, username, err := resolveGitTarget(reader, cmd, args)
+	if err != nil {
+		return err
+	}
+
+	secretBytes, err := promptSecretInput(reader, cmd, "Password/Token: ", "password/token", true)
+	if err != nil {
+		return err
+	}
+	defer slice.ExplicitBzero(secretBytes)
+	if len(secretBytes) == 0 {
+		return fmt.Errorf("password/token cannot be empty")
+	}
+	if err := validateCredentialOutputLine("password", string(secretBytes)); err != nil {
+		return err
+	}
+
+	key := fmt.Sprintf("git/%s", host)
+	metadata := map[string]string{"protocol": "https", "host": host}
+	if username != "" {
+		key = fmt.Sprintf("git/%s/%s", host, username)
+		metadata["username"] = username
+	}
+
+	expiresAt, err := resolveAddExpiry(opts.expiresIn)
+	if err != nil {
+		return err
+	}
+
+	if err := app.Locksmith.SetWithContext(
+		key,
+		secretBytes,
+		expiresAt,
+		app.BiometricReqs,
+		locksmith.SecretTypePassword,
+		"git",
+		fmt.Sprintf("https://%s", host),
+		metadata,
+	); err != nil {
+		return fmt.Errorf("error saving git secret: %w", err)
+	}
+
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Successfully saved git credential '%s' (expires at %v)\n", key, expiresAt.Format(time.RFC822))
+	return nil
 }
