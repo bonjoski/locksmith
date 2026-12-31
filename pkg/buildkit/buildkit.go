@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -413,9 +414,9 @@ func startAndWaitDocker(ctx context.Context, opts Options, dockerBin string, arg
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	if err := cmd.Start(); err != nil {
-		signal.Stop(sigCh)
 		return 1, err
 	}
 
@@ -425,20 +426,25 @@ func startAndWaitDocker(ctx context.Context, opts Options, dockerBin string, arg
 	cmd.Env = nil
 
 	doneCh := make(chan struct{})
+	exitedCh := make(chan struct{})
 	go func() {
-		defer close(doneCh)
-		for sig := range sigCh {
-			if sigErr := terminateDockerProcess(cmd.Process, sig); sigErr != nil {
-				// Best-effort signal forwarding; child may already have exited.
-				_ = sigErr
+		defer close(exitedCh)
+		for {
+			select {
+			case <-doneCh:
+				return
+			case sig := <-sigCh:
+				if sigErr := terminateDockerProcess(cmd.Process, sig); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
+					slog.Warn("failed to forward signal to docker process", "signal", sig.String(), "error", sigErr)
+				}
 			}
 		}
 	}()
 
 	waitErr := cmd.Wait()
 	signal.Stop(sigCh)
-	close(sigCh)
-	<-doneCh
+	close(doneCh)
+	<-exitedCh
 
 	if waitErr == nil {
 		return 0, nil

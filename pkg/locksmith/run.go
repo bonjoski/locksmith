@@ -341,9 +341,9 @@ func runCommandWithEnv(ctx context.Context, command string, args []string, env [
 func startAndWaitWithSignals(ctx context.Context, cmd *exec.Cmd, afterStart func()) (int, error) {
 	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, forwardedSignals...)
+	defer signal.Stop(sigChan)
 
 	if err := cmd.Start(); err != nil {
-		signal.Stop(sigChan)
 		return 1, fmt.Errorf("failed to start command: %w", err)
 	}
 

@@ -86,8 +86,8 @@ type ServerConfig struct {
 	SocketPath             string
 	VsockPort              uint32
 	BridgeToken            string
-	BridgeKey              []byte     // 32-byte master HMAC key for per-CID token derivation
-	AllowSharedBridgeToken bool       // Permit static BridgeToken across multiple CIDs
+	BridgeKey              []byte // 32-byte master HMAC key for per-CID token derivation
+	AllowSharedBridgeToken bool   // Permit static BridgeToken across multiple CIDs
 	TrustDomain            string
 	Policy                 *Policy
 	Attestor               WorkloadAttestor
@@ -100,6 +100,8 @@ type ServerConfig struct {
 type WorkloadServer struct {
 	cfg           ServerConfig
 	deriver       *BridgeTokenDeriver
+	mu            sync.Mutex
+	stopped       bool
 	listener      net.Listener
 	vsockListener net.Listener
 	httpServer    *http.Server
@@ -512,6 +514,13 @@ func (ws *WorkloadServer) Start() error {
 		return fmt.Errorf("failed to remove stale socket %s: %w", ws.cfg.SocketPath, err)
 	}
 
+	ws.mu.Lock()
+	if ws.stopped {
+		ws.mu.Unlock()
+		return http.ErrServerClosed
+	}
+	ws.mu.Unlock()
+
 	l, err := net.Listen("unix", ws.cfg.SocketPath)
 	if err != nil {
 		return fmt.Errorf("failed to listen on socket %s: %w", ws.cfg.SocketPath, err)
@@ -525,7 +534,14 @@ func (ws *WorkloadServer) Start() error {
 		return fmt.Errorf("failed to set socket permissions %s: %w", ws.cfg.SocketPath, err)
 	}
 
+	ws.mu.Lock()
+	if ws.stopped {
+		ws.mu.Unlock()
+		_ = l.Close()
+		return http.ErrServerClosed
+	}
 	ws.listener = l
+	ws.mu.Unlock()
 
 	if ws.cfg.VsockPort > 0 {
 		vl, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", ws.cfg.VsockPort))
@@ -535,8 +551,15 @@ func (ws *WorkloadServer) Start() error {
 			}
 			return fmt.Errorf("failed to listen on vsock bridge port %d: %w", ws.cfg.VsockPort, err)
 		}
+		ws.mu.Lock()
+		if ws.stopped {
+			ws.mu.Unlock()
+			_ = vl.Close()
+			_ = l.Close()
+			return http.ErrServerClosed
+		}
 		ws.vsockListener = vl
-		ws.vsockServer = &http.Server{
+		vsockSrv := &http.Server{
 			Handler:           ws.httpServer.Handler,
 			ConnContext:       ws.httpServer.ConnContext,
 			ReadHeaderTimeout: defaultReadHeaderTimeout,
@@ -544,8 +567,10 @@ func (ws *WorkloadServer) Start() error {
 			WriteTimeout:      defaultWriteTimeout,
 			IdleTimeout:       defaultIdleTimeout,
 		}
+		ws.vsockServer = vsockSrv
+		ws.mu.Unlock()
 		go func() {
-			if serveErr := ws.vsockServer.Serve(vl); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			if serveErr := vsockSrv.Serve(vl); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 				log.Printf("vsock bridge server exited: %v", serveErr)
 			}
 		}()
@@ -574,6 +599,14 @@ func closeListener(l net.Listener) error {
 
 // Stop shuts down the server gracefully and removes the socket file.
 func (ws *WorkloadServer) Stop(ctx context.Context) error {
+	ws.mu.Lock()
+	ws.stopped = true
+	vsockSrv := ws.vsockServer
+	httpSrv := ws.httpServer
+	vsockLis := ws.vsockListener
+	lis := ws.listener
+	ws.mu.Unlock()
+
 	var firstErr error
 	record := func(err error) {
 		if err != nil && firstErr == nil {
@@ -581,10 +614,10 @@ func (ws *WorkloadServer) Stop(ctx context.Context) error {
 		}
 	}
 
-	record(shutdownServer(ctx, ws.vsockServer))
-	record(shutdownServer(ctx, ws.httpServer))
-	record(closeListener(ws.vsockListener))
-	record(closeListener(ws.listener))
+	record(shutdownServer(ctx, vsockSrv))
+	record(shutdownServer(ctx, httpSrv))
+	record(closeListener(vsockLis))
+	record(closeListener(lis))
 
 	if rmErr := os.Remove(ws.cfg.SocketPath); rmErr != nil && !os.IsNotExist(rmErr) {
 		record(rmErr)

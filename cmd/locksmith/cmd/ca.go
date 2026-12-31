@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -895,12 +896,24 @@ Supports atomic rotation and background auto-renewal with --renew.`,
 
 		if caExportRenew {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "🔄 Starting background auto-renewal loop (renewing at half TTL)...\n")
+			parentCtx := cmd.Context()
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			sigCtx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
 			stopCh := make(chan struct{})
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+			exited := make(chan struct{})
 			go func() {
-				<-sigCh
+				defer close(exited)
+				<-sigCtx.Done()
+				stop()
 				close(stopCh)
+			}()
+			defer func() {
+				stop()
+				<-exited
 			}()
 
 			return rootCA.AutoRotateLoop(opts, stopCh, func() {
@@ -1141,11 +1154,25 @@ microservices, and Aegisbox microVMs with kernel-level peer attestation (Darwin 
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Rate Limit:   %.0f req/s per UID\n", caServeRateLimit)
 
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		parentCtx := cmd.Context()
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		if ctxErr := parentCtx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		sigCtx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
 
+		var exiting atomic.Bool
+		exited := make(chan struct{})
 		go func() {
-			<-sigCh
+			defer close(exited)
+			<-sigCtx.Done()
+			stop()
+			if exiting.Load() {
+				return
+			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nShutting down SPIFFE Workload API server...")
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -1154,7 +1181,11 @@ microservices, and Aegisbox microVMs with kernel-level peer attestation (Darwin 
 			}
 		}()
 
-		if err := ws.Start(); err != nil && err != http.ErrServerClosed {
+		err = ws.Start()
+		exiting.Store(true)
+		stop()
+		<-exited
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("server error: %w", err)
 		}
 
