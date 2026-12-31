@@ -1,11 +1,16 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -27,7 +32,22 @@ or adjacent to the locksmith binary.`,
 			return err
 		}
 
-		c := exec.Command(cockpitPath, args...)
+		baseCtx := cmd.Context()
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		var execCtx context.Context
+		if cockpitDetach {
+			// Detached cockpit must outlive the launcher CLI; do not cancel when cmd exits.
+			execCtx = context.WithoutCancel(baseCtx)
+		} else {
+			var stop context.CancelFunc
+			execCtx, stop = signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+		}
+
+		c := exec.CommandContext(execCtx, cockpitPath, args...)
+		configureCmdLifecycle(c, 5*time.Second)
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		c.Stdin = os.Stdin
@@ -105,4 +125,25 @@ func findCockpitBinary() (string, error) {
 func init() {
 	cockpitCmd.Flags().BoolVarP(&cockpitDetach, "detach", "d", false, "Run Locksmith Cockpit detached in the background")
 	rootCmd.AddCommand(cockpitCmd)
+}
+
+func configureCmdLifecycle(cmd *exec.Cmd, waitDelay time.Duration) {
+	cmd.WaitDelay = waitDelay
+	cmd.Cancel = func() error { return terminateCmdProcess(cmd.Process) }
+}
+
+func terminateCmdProcess(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	if runtime.GOOS == "windows" {
+		return p.Kill()
+	}
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return p.Kill()
+	}
+	return nil
 }

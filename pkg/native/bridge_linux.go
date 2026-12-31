@@ -4,8 +4,12 @@
 package native
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -24,7 +28,23 @@ func performAuthPrompt(prompt string) error {
 	// pkexec allows an authorized user to execute PROGRAM as another user.
 	// If the user is unprivileged, they are asked to authenticate.
 	// We just run a dummy echo command to force the prompt.
-	cmd := exec.Command("pkexec", "echo", prompt)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "pkexec", "echo", prompt)
+	cmd.WaitDelay = 3 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			if errors.Is(err, os.ErrProcessDone) {
+				return err
+			}
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
 	err := cmd.Run()
 	if err != nil {
 		return fmt.Errorf("authentication failed: %w", err)

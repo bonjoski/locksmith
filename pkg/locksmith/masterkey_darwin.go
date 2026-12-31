@@ -4,15 +4,21 @@
 package locksmith
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 func getMachineID() (string, error) {
 	// Get Hardware UUID via ioreg
 	// ioreg -d2 -c IOPlatformExpertDevice | awk -F\" '/IOPlatformUUID/ {print $(NF-1)}'
-	cmd := exec.Command("ioreg", "-d2", "-c", "IOPlatformExpertDevice")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ioreg", "-d2", "-c", "IOPlatformExpertDevice")
+	configureCommandLifecycle(cmd, 3*time.Second)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get hardware info: %w", err)

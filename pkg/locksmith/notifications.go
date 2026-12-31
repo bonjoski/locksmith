@@ -1,6 +1,7 @@
 package locksmith
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,9 +58,13 @@ func (n *Notifier) notifyStderr(message string) {
 }
 
 func (n *Notifier) notifyMacOS(message string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
 	// Use %q to safely escape the message for AppleScript, preventing injection
-	cmd := exec.Command("osascript", "-e",
+	cmd := exec.CommandContext(ctx, "osascript", "-e", // #nosec G204 // message escaped via %q for osascript
 		fmt.Sprintf(`display notification %q with title "Locksmith"`, message))
+	configureCommandLifecycle(cmd, 3*time.Second)
 	if err := cmd.Run(); err != nil {
 		// Non-fatal: notification center delivery failure should not interrupt execution
 		return

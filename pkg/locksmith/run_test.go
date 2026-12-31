@@ -1,9 +1,13 @@
 package locksmith
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -148,4 +152,60 @@ func (t *testBackend) Delete(service, account string, useBiometrics bool, prompt
 
 func (t *testBackend) List(service string, useBiometrics bool, prompt string) ([]string, error) {
 	return nil, nil
+}
+
+func TestRunCommandWithEnvContextCancel(t *testing.T) {
+	if err := terminateProcess(nil); err != nil {
+		t.Fatalf("terminateProcess(nil) returned unexpected error: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX true/sleep commands not available on Windows")
+	}
+
+	probe := exec.CommandContext(context.Background(), "true")
+	configureCommandLifecycle(probe, 3*time.Second)
+	if probe.WaitDelay != 3*time.Second {
+		t.Fatalf("expected WaitDelay=3s, got %v", probe.WaitDelay)
+	}
+	if probe.Cancel == nil {
+		t.Fatal("expected non-nil Cancel")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	code, err := runCommandWithEnv(ctx, "sleep", []string{"10"}, os.Environ())
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation/deadline error, got code=%d err=%v", code, err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("expected prompt cancellation, took %v", elapsed)
+	}
+}
+
+func TestRunCommandWithEnvNoGoroutineLeak(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX true command not available on Windows")
+	}
+
+	// Warm up once before measuring baseline goroutines.
+	if code, err := runCommandWithEnv(context.Background(), "true", nil, os.Environ()); err != nil || code != 0 {
+		t.Fatalf("warmup runCommandWithEnv failed: code=%d err=%v", code, err)
+	}
+	runtime.Gosched()
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 5; i++ {
+		if code, err := runCommandWithEnv(context.Background(), "true", nil, os.Environ()); err != nil || code != 0 {
+			t.Fatalf("runCommandWithEnv iteration %d failed: code=%d err=%v", i, code, err)
+		}
+	}
+
+	runtime.Gosched()
+	after := runtime.NumGoroutine()
+	if after > before {
+		t.Fatalf("goroutine leak detected: before=%d after=%d", before, after)
+	}
 }

@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestCockpitCommandRegistration(t *testing.T) {
@@ -55,5 +58,36 @@ func TestFindCockpitBinary_FromPATH(t *testing.T) {
 	}
 	if filepath.Clean(path) != filepath.Clean(fakeBinary) {
 		t.Errorf("expected %q, got %q", fakeBinary, path)
+	}
+}
+
+func TestConfigureCmdLifecycleAndCancel(t *testing.T) {
+	if err := terminateCmdProcess(nil); err != nil {
+		t.Fatalf("terminateCmdProcess(nil) returned unexpected error: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep command cancellation test requires POSIX sleep")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sleep", "10")
+	configureCmdLifecycle(cmd, 2*time.Second)
+	if cmd.WaitDelay != 2*time.Second {
+		t.Fatalf("expected WaitDelay=2s, got %v", cmd.WaitDelay)
+	}
+	if cmd.Cancel == nil {
+		t.Fatal("expected non-nil cmd.Cancel")
+	}
+
+	start := time.Now()
+	err := cmd.Run()
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected canceled sleep command to fail")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("expected prompt cancellation, took %v", elapsed)
 	}
 }

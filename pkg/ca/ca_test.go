@@ -1,8 +1,11 @@
 package ca
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"runtime"
 	"testing"
 )
 
@@ -292,5 +295,24 @@ func TestParanoidCAIntegration(t *testing.T) {
 	}
 	if _, err := brokenDualCA.IssueDualSVID(&SVIDProfile{SPIFFEID: spiffeID}); err == nil {
 		t.Fatal("CRITICAL: IssueDualSVID silently dropped PQC instead of failing closed on PQC issuance error")
+	}
+}
+
+func TestTrustContextCanceledAndTerminateCAProcess(t *testing.T) {
+	if err := terminateCAProcess(nil); err != nil {
+		t.Fatalf("terminateCAProcess(nil) returned unexpected error: %v", err)
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS trust store tests require darwin")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := TrustInSystemTrustStoreContext(ctx, "/nonexistent-cert.pem"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from TrustInSystemTrustStoreContext, got %v", err)
+	}
+	if err := UntrustFromSystemTrustStoreContext(ctx, "/nonexistent-cert.pem"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from UntrustFromSystemTrustStoreContext, got %v", err)
 	}
 }

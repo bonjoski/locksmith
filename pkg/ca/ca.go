@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/ca/paranoid"
@@ -97,10 +99,10 @@ func (c *CA) constraintCertificate() (*x509.Certificate, error) {
 // classical ECDSA (NIST P-384) and post-quantum ML-DSA-87 (NIST FIPS 204) certificates.
 type CA struct {
 	// Classical Root (ECDSA P-384 / CNSA 1.0 transition fallback) - trusted by macOS Keychain, curl, browsers
-	Certificate    *x509.Certificate
-	PrivateKey     *ecdsa.PrivateKey
-	CertPEM        []byte
-	KeyPEM         []byte
+	Certificate *x509.Certificate
+	PrivateKey  *ecdsa.PrivateKey
+	CertPEM     []byte
+	KeyPEM      []byte
 
 	// Post-Quantum Root (ML-DSA-87 / NIST FIPS 204 Level 5)
 	PQCCertificate *x509.Certificate
@@ -109,7 +111,7 @@ type CA struct {
 	PQCKeyPEM      []byte
 
 	// Dual-Root concatenated bundle (Classical + PQC)
-	DualCertPEM    []byte
+	DualCertPEM []byte
 }
 
 // IssuedCertBundle represents a dual-issued certificate set.
@@ -866,6 +868,13 @@ func (c *CA) IssueDualClientCert(clientIdentity string, validityDays int) (*Issu
 
 // TrustInSystemTrustStore installs the Root CA certificate into the macOS login keychain.
 func TrustInSystemTrustStore(certPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return TrustInSystemTrustStoreContext(ctx, certPath)
+}
+
+// TrustInSystemTrustStoreContext installs the Root CA certificate into the macOS login keychain.
+func TrustInSystemTrustStoreContext(ctx context.Context, certPath string) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("automatic trust store installation is only supported on macOS (current: %s)", runtime.GOOS)
 	}
@@ -879,26 +888,50 @@ func TrustInSystemTrustStore(certPath string) error {
 		loginKeychain = filepath.Join(homeDir, "Library", "Keychains", "login.keychain")
 	}
 
-	cmd := exec.Command("security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", loginKeychain, certPath)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("security add-trusted-cert failed: %s (%w)", strings.TrimSpace(string(output)), err)
-	}
-
-	return nil
+	return runSecurityTrustCommand(ctx, "add-trusted-cert", "-d", "-r", "trustRoot", "-k", loginKeychain, certPath)
 }
 
 // UntrustFromSystemTrustStore removes the Root CA certificate from the macOS trust store.
 func UntrustFromSystemTrustStore(certPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return UntrustFromSystemTrustStoreContext(ctx, certPath)
+}
+
+// UntrustFromSystemTrustStoreContext removes the Root CA certificate from the macOS trust store.
+func UntrustFromSystemTrustStoreContext(ctx context.Context, certPath string) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("automatic trust store removal is only supported on macOS (current: %s)", runtime.GOOS)
 	}
 
-	cmd := exec.Command("security", "remove-trusted-cert", certPath)
+	return runSecurityTrustCommand(ctx, "remove-trusted-cert", certPath)
+}
+
+func runSecurityTrustCommand(ctx context.Context, subcommand string, args ...string) error {
+	argv := append([]string{subcommand}, args...)
+	cmd := exec.CommandContext(ctx, "security", argv...)
+	cmd.WaitDelay = 3 * time.Second
+	cmd.Cancel = func() error { return terminateCAProcess(cmd.Process) }
+
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("security remove-trusted-cert failed: %s (%w)", strings.TrimSpace(string(output)), err)
+		return fmt.Errorf("security %s failed: %s (%w)", subcommand, strings.TrimSpace(string(output)), err)
 	}
+	return nil
+}
 
+func terminateCAProcess(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	if runtime.GOOS == "windows" {
+		return p.Kill()
+	}
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return p.Kill()
+	}
 	return nil
 }

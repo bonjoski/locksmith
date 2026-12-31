@@ -307,7 +307,12 @@ func integrationDoctorNotes(target string) []string {
 }
 
 func detectGHAuthBackend() string {
-	out, err := exec.Command("gh", "auth", "status").CombinedOutput() // #nosec G204 // fixed command and args
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "gh", "auth", "status") // #nosec G204 // fixed command and args
+	configureCmdLifecycle(cmd, 3*time.Second)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""
 	}
@@ -596,7 +601,7 @@ func migrateIntegrationSecrets(name string) (stored []string, missing []string, 
 }
 
 func migrateGHSecrets() (stored []string, missing []string, err error) {
-	tok, cmdErr := commandOutputTrim("gh", "auth", "token")
+	tok, cmdErr := ghAuthTokenOutput(context.Background())
 	if cmdErr != nil || tok == "" {
 		return nil, []string{"github/gh/token"}, nil
 	}
@@ -715,8 +720,13 @@ func storeMigratedSecret(key string, value string, secretType string, ownerApp s
 	)
 }
 
-func commandOutputTrim(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).Output() // nosemgrep // #nosec G204 // fixed command and args
+func ghAuthTokenOutput(ctx context.Context) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, "gh", "auth", "token") // #nosec G204 // fixed command and args
+	configureCmdLifecycle(cmd, 3*time.Second)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}

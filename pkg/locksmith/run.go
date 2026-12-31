@@ -2,11 +2,16 @@ package locksmith
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/slice"
 )
@@ -39,6 +44,12 @@ var builtinIntegrations = map[string]integrationSpec{
 
 // Run executes a command with secrets injected into its environment
 func (l *Locksmith) Run(args []string, envFile string) (int, error) {
+	return l.RunContext(context.Background(), args, envFile)
+}
+
+// RunContext executes a command with secrets injected into its environment,
+// propagating ctx for caller cancellation without imposing an arbitrary timeout.
+func (l *Locksmith) RunContext(ctx context.Context, args []string, envFile string) (int, error) {
 	if len(args) == 0 {
 		return 1, fmt.Errorf("no command specified")
 	}
@@ -57,12 +68,18 @@ func (l *Locksmith) Run(args []string, envFile string) (int, error) {
 		return 1, err
 	}
 
-	return runCommandWithEnv(args[0], args[1:], env)
+	return runCommandWithEnv(ctx, args[0], args[1:], env)
 }
 
 // RunSlice executes a command with secrets injected into an anonymous inherited file descriptor (FD 3)
 // instead of setting plaintext environment variables.
 func (l *Locksmith) RunSlice(args []string, sliceKey string, envFile string) (int, error) {
+	return l.RunSliceContext(context.Background(), args, sliceKey, envFile)
+}
+
+// RunSliceContext executes a command with secrets injected into an anonymous inherited file descriptor (FD 3),
+// propagating ctx for caller cancellation without imposing an arbitrary timeout.
+func (l *Locksmith) RunSliceContext(ctx context.Context, args []string, sliceKey string, envFile string) (int, error) {
 	if len(args) == 0 {
 		return 1, fmt.Errorf("no command specified")
 	}
@@ -92,7 +109,7 @@ func (l *Locksmith) RunSlice(args []string, sliceKey string, envFile string) (in
 
 	env := buildSliceEnvironment(os.Environ(), envFileVars, cleanSliceKey)
 
-	return runCommandWithSlice(args[0], args[1:], env, sl)
+	return runCommandWithSlice(ctx, args[0], args[1:], env, sl)
 }
 
 func (l *Locksmith) fetchAndZeroSecret(secretKey string) ([]byte, error) {
@@ -207,45 +224,29 @@ func buildSliceEnvironment(hostEnv []string, envFileVars map[string]string, slic
 	return out
 }
 
-func runCommandWithSlice(command string, args []string, env []string, sl slice.Slice) (int, error) {
-	cmd := exec.Command(command, args...) // #nosec G204 // nosem
+func runCommandWithSlice(ctx context.Context, command string, args []string, env []string, sl slice.Slice) (int, error) {
+	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 // nosem
+	configureCommandLifecycle(cmd, 5*time.Second)
 	cmd.Env = env
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = []*os.File{sl.File()}
 
-	// Forward signals to child process
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, forwardedSignals...)
-	go func() {
-		for sig := range sigChan {
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(sig)
-			}
-		}
-	}()
-	defer signal.Stop(sigChan)
-
-	if err := cmd.Start(); err != nil {
-		return 1, fmt.Errorf("failed to start command: %w", err)
-	}
-
-	// Close parent descriptor now that child has inherited it
-	_ = sl.Close()
-
-	if err := cmd.Wait(); err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
-			return exitError.ExitCode(), nil
-		}
-		return 1, err
-	}
-
-	return 0, nil
+	return startAndWaitWithSignals(ctx, cmd, func() {
+		// Close parent descriptor now that child has inherited it
+		_ = sl.Close()
+	})
 }
 
 // RunIntegration executes a configured integration command with locksmith-backed env vars.
 func (l *Locksmith) RunIntegration(name string, args []string) (int, error) {
+	return l.RunIntegrationContext(context.Background(), name, args)
+}
+
+// RunIntegrationContext executes a configured integration command with locksmith-backed env vars,
+// propagating ctx for caller cancellation without imposing an arbitrary timeout.
+func (l *Locksmith) RunIntegrationContext(ctx context.Context, name string, args []string) (int, error) {
 	profile, err := l.integrationProfile(name)
 	if err != nil {
 		return 1, err
@@ -256,7 +257,7 @@ func (l *Locksmith) RunIntegration(name string, args []string) (int, error) {
 		return 1, err
 	}
 
-	return runCommandWithEnv(profile.command, args, env)
+	return runCommandWithEnv(ctx, profile.command, args, env)
 }
 
 // ResolveIntegrationEnvironment returns the environment used for a named integration.
@@ -326,37 +327,87 @@ func copyStringMap(in map[string]string) map[string]string {
 	return out
 }
 
-func runCommandWithEnv(command string, args []string, env []string) (int, error) {
-	cmd := exec.Command(command, args...) // #nosec G204 // nosem
+func runCommandWithEnv(ctx context.Context, command string, args []string, env []string) (int, error) {
+	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 // nosem
+	configureCommandLifecycle(cmd, 5*time.Second)
 	cmd.Env = env
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	// Forward signals to child process
-	sigChan := make(chan os.Signal, 1)
+	return startAndWaitWithSignals(ctx, cmd, nil)
+}
+
+func startAndWaitWithSignals(ctx context.Context, cmd *exec.Cmd, afterStart func()) (int, error) {
+	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, forwardedSignals...)
-	go func() {
-		for sig := range sigChan {
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(sig)
-			}
-		}
-	}()
-	defer signal.Stop(sigChan)
 
 	if err := cmd.Start(); err != nil {
+		signal.Stop(sigChan)
 		return 1, fmt.Errorf("failed to start command: %w", err)
 	}
 
-	if err := cmd.Wait(); err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
+	if afterStart != nil {
+		afterStart()
+	}
+
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		for {
+			select {
+			case <-done:
+				return
+			case sig := <-sigChan:
+				if cmd.Process != nil {
+					if sigErr := cmd.Process.Signal(sig); sigErr != nil {
+						// Best-effort signal forwarding; child may already have exited.
+						_ = sigErr
+					}
+				}
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	signal.Stop(sigChan)
+	close(done)
+	<-exited
+
+	if waitErr != nil {
+		var exitError *exec.ExitError
+		if errors.As(waitErr, &exitError) {
+			if ctx.Err() != nil {
+				return exitError.ExitCode(), ctx.Err()
+			}
 			return exitError.ExitCode(), nil
 		}
-		return 1, err
+		return 1, waitErr
 	}
 
 	return 0, nil
+}
+
+func configureCommandLifecycle(cmd *exec.Cmd, waitDelay time.Duration) {
+	cmd.WaitDelay = waitDelay
+	cmd.Cancel = func() error { return terminateProcess(cmd.Process) }
+}
+
+func terminateProcess(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	if runtime.GOOS == "windows" {
+		return p.Kill()
+	}
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return p.Kill()
+	}
+	return nil
 }
 
 // ResolveEnvironment resolves secrets defined in the environment or envFileVars
