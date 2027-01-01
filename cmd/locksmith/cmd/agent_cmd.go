@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 type agentOptions struct {
 	socketPath string
+	logFormat  string
+	logLevel   string
 }
 
 var errNetClosed = errors.New("use of closed network connection")
@@ -27,8 +30,16 @@ func newAgentCmd(app *App) *cobra.Command {
 		Use:     "agent",
 		GroupID: GroupPlugins,
 		Short:   "[Agent-Safe: Opaque] Manage the locksmith SSH/GPG agent (start|add|migrate|keygen|status|health|env|stop|gc)",
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := configureStderrLogger(opts.logFormat, opts.logLevel, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
+			return app.persistentPreRunE(cmd, args)
+		},
 	}
 	cmd.PersistentFlags().StringVar(&opts.socketPath, "socket", "", "Override Unix socket path (default ~/.locksmith/ssh-agent.sock)")
+	cmd.PersistentFlags().StringVar(&opts.logFormat, "log-format", "json", "Structured log format on stderr (json or text)")
+	cmd.PersistentFlags().StringVar(&opts.logLevel, "log-level", "info", "Minimum log level (debug, info, warn, or error)")
 
 	cmd.AddCommand(
 		newAgentStartCmd(app, opts),
@@ -69,7 +80,7 @@ func newAgentStartCmd(app *App, opts *agentOptions) *cobra.Command {
 			}
 			defer func() {
 				if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, errNetClosed) {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: error closing agent listener: %v\n", closeErr)
+					slog.Warn("error closing agent listener", "error", closeErr)
 				}
 				_ = os.Remove(cfg.SocketPath)
 			}()

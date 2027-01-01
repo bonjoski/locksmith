@@ -30,6 +30,8 @@ type MCPServerOptions struct {
 
 func newMCPCmd(_ *App) *cobra.Command {
 	var allowRawAgentSecrets bool
+	var logFormat string
+	var logLevel string
 	cmd := &cobra.Command{
 		Use:     "mcp",
 		GroupID: GroupDiagnostics,
@@ -39,6 +41,10 @@ Autonomous agents receive opaque ephemeral lease handles (locksmith_checkout_lea
 rather than raw plaintext secrets. Raw secret retrieval (locksmith_get_secret) is
 disabled by default unless --allow-raw-agent-secrets is explicitly passed.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := configureStdioMCPLogger(logFormat, logLevel); err != nil {
+				return err
+			}
+
 			epvpPol, epvpActive, envErr := epvp.LoadFromEnv()
 			if envErr != nil {
 				return newInvalidPolicyFixForward(envErr)
@@ -85,6 +91,8 @@ disabled by default unless --allow-raw-agent-secrets is explicitly passed.`,
 		},
 	}
 	cmd.Flags().BoolVar(&allowRawAgentSecrets, "allow-raw-agent-secrets", false, "Allow locksmith_get_secret to return plaintext secrets over MCP (disabled by default for zero-exposure agent workflows)")
+	cmd.Flags().StringVar(&logFormat, "log-format", "json", "Structured log format on stderr (json or text)")
+	cmd.Flags().StringVar(&logLevel, "log-level", "info", "Minimum log level (debug, info, warn, or error)")
 	return cmd
 }
 

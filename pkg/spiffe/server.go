@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bonjoski/kit/redact"
 	"github.com/bonjoski/locksmith/v2/pkg/ca"
 	"golang.org/x/time/rate"
 )
@@ -48,7 +49,7 @@ type rateLimitKey struct {
 
 // BridgeTokenDeriver computes and verifies domain-separated CID bridge tokens.
 type BridgeTokenDeriver struct {
-	masterKey []byte
+	masterKey redact.Secret[[]byte]
 }
 
 // NewBridgeTokenDeriver creates a deriver with a defensive copy of the master key.
@@ -59,22 +60,22 @@ func NewBridgeTokenDeriver(masterKey []byte) (*BridgeTokenDeriver, error) {
 	}
 	keyCopy := make([]byte, len(masterKey))
 	copy(keyCopy, masterKey)
-	return &BridgeTokenDeriver{masterKey: keyCopy}, nil
+	return &BridgeTokenDeriver{masterKey: redact.NewSecret(keyCopy)}, nil
 }
 
 // DeriveToken calculates the authoritative HMAC-SHA512 token for a given microVM CID.
 func (d *BridgeTokenDeriver) DeriveToken(cid uint32) string {
-	if d == nil || len(d.masterKey) == 0 {
+	if d == nil || d.masterKey.IsEmpty() {
 		return ""
 	}
-	h := hmac.New(sha512.New, d.masterKey)
+	h := hmac.New(sha512.New, d.masterKey.Reveal())
 	h.Write([]byte(bridgeDomainSeparator + strconv.FormatUint(uint64(cid), 10)))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // VerifyToken verifies whether candidateToken matches cid in constant time.
 func (d *BridgeTokenDeriver) VerifyToken(cid uint32, candidateToken string) bool {
-	if d == nil || len(d.masterKey) == 0 || candidateToken == "" {
+	if d == nil || d.masterKey.IsEmpty() || candidateToken == "" {
 		return false
 	}
 	expected := d.DeriveToken(cid)
@@ -94,6 +95,43 @@ type ServerConfig struct {
 	CA                     *ca.CA
 	RateLimit              rate.Limit // requests per second per UID
 	BurstLimit             int
+}
+
+// LogValue implements slog.LogValuer, redacting BridgeToken and BridgeKey.
+func (c ServerConfig) LogValue() slog.Value {
+	tok := "[EMPTY]"
+	if c.BridgeToken != "" {
+		tok = "[REDACTED]"
+	}
+	key := "[EMPTY]"
+	if len(c.BridgeKey) > 0 {
+		key = "[REDACTED]"
+	}
+	return slog.GroupValue(
+		slog.String("socket_path", c.SocketPath),
+		slog.Uint64("vsock_port", uint64(c.VsockPort)),
+		slog.String("bridge_token", tok),
+		slog.String("bridge_key", key),
+		slog.String("trust_domain", c.TrustDomain),
+	)
+}
+
+// String implements fmt.Stringer, redacting BridgeToken and BridgeKey.
+func (c ServerConfig) String() string {
+	tok := "[EMPTY]"
+	if c.BridgeToken != "" {
+		tok = "[REDACTED]"
+	}
+	key := "[EMPTY]"
+	if len(c.BridgeKey) > 0 {
+		key = "[REDACTED]"
+	}
+	return fmt.Sprintf("ServerConfig{SocketPath:%q, VsockPort:%d, BridgeToken:%s, BridgeKey:%s, TrustDomain:%q}", c.SocketPath, c.VsockPort, tok, key, c.TrustDomain)
+}
+
+// GoString implements fmt.GoStringer, redacting BridgeToken and BridgeKey.
+func (c ServerConfig) GoString() string {
+	return c.String()
 }
 
 // WorkloadServer serves the SPIFFE Workload API over a Unix Domain Socket and optional vsock bridge.
@@ -571,7 +609,7 @@ func (ws *WorkloadServer) Start() error {
 		ws.mu.Unlock()
 		go func() {
 			if serveErr := vsockSrv.Serve(vl); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-				log.Printf("vsock bridge server exited: %v", serveErr)
+				slog.Warn("vsock bridge server exited", "error", serveErr)
 			}
 		}()
 	}

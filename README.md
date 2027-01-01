@@ -526,8 +526,9 @@ Locksmith can act as a secure, biometric-protected SSH Agent and GPG Pinentry pr
 #### SSH Agent
 - Start the agent:
   ```bash
-  bin/locksmith agent start
+  bin/locksmith agent start [--log-format json|text] [--log-level debug|info|warn|error]
   ```
+  (`locksmith daemon`, `locksmith agent`, and `locksmith mcp` support `--log-format=json|text` and `--log-level=debug|info|warn|error` strictly on `stderr`, defaulting to `json`/`info`.)
 - Set your shell environment:
   ```bash
   export SSH_AUTH_SOCK=~/.locksmith/ssh-agent.sock

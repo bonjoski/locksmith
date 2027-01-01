@@ -20,6 +20,8 @@ type daemonOptions struct {
 	defaultTTL    time.Duration
 	watchInterval time.Duration
 	headless      bool
+	logFormat     string
+	logLevel      string
 }
 
 func runDaemonServer(app *App, opts *daemonOptions, cmd *cobra.Command) error {
@@ -86,6 +88,12 @@ Lifecycle subcommands (100% non-interactive, zero Touch ID prompts):
   locksmith daemon health [--json]   Ping the daemon and fail closed if unreachable
   locksmith daemon stop   [--json]   Gracefully stop the resident daemon
   locksmith daemon gc     [--json]   Safely clean up a verified stale 0600 daemon socket`,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := configureStderrLogger(opts.logFormat, opts.logLevel, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
+			return app.persistentPreRunE(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDaemonServer(app, opts, cmd)
 		},
@@ -95,6 +103,8 @@ Lifecycle subcommands (100% non-interactive, zero Touch ID prompts):
 	cmd.PersistentFlags().DurationVar(&opts.defaultTTL, "ttl", 5*time.Minute, "Default ephemeral lease TTL")
 	cmd.PersistentFlags().DurationVar(&opts.watchInterval, "watch-interval", 500*time.Millisecond, "Process liveness polling interval")
 	cmd.PersistentFlags().BoolVar(&opts.headless, "headless", true, "Run in headless mode without interactive biometric prompts for IPC lease requests")
+	cmd.PersistentFlags().StringVar(&opts.logFormat, "log-format", "json", "Structured log format on stderr (json or text)")
+	cmd.PersistentFlags().StringVar(&opts.logLevel, "log-level", "info", "Minimum log level (debug, info, warn, or error)")
 
 	cmd.AddCommand(
 		&cobra.Command{

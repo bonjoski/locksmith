@@ -2,6 +2,7 @@ package locksmith
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,90 @@ type Config struct {
 	Integrations  map[string]IntegrationConfig `yaml:"integrations,omitempty"`
 	AccessControl AccessControl                `yaml:"access_control"`
 	Shell         ShellConfig                  `yaml:"shell,omitempty"`
+}
+
+// LogValue implements slog.LogValuer, redacting sensitive env/metadata/source URLs in Config.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("require_biometrics", c.Auth.RequireBiometrics),
+		slog.Int("rotation_rules", len(c.Rotation)),
+		slog.Int("integrations", len(c.Integrations)),
+		slog.Int("shell_env_keys", len(c.Shell.Env)),
+	)
+}
+
+// String implements fmt.Stringer, redacting sensitive config maps and URLs.
+func (c Config) String() string {
+	return fmt.Sprintf("Config{RequireBiometrics:%v, RotationRules:%d, Integrations:[REDACTED count=%d], ShellEnv:[REDACTED count=%d]}",
+		c.Auth.RequireBiometrics, len(c.Rotation), len(c.Integrations), len(c.Shell.Env))
+}
+
+// GoString implements fmt.GoStringer, redacting sensitive config maps and URLs.
+func (c Config) GoString() string {
+	return c.String()
+}
+
+// LogValue implements slog.LogValuer, redacting IntegrationConfig environment values.
+func (ic IntegrationConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("command", ic.Command),
+		slog.Int("env_keys", len(ic.Env)),
+	)
+}
+
+// String implements fmt.Stringer, redacting IntegrationConfig environment values.
+func (ic IntegrationConfig) String() string {
+	return fmt.Sprintf("IntegrationConfig{Command:%q, Env:[REDACTED count=%d]}", ic.Command, len(ic.Env))
+}
+
+// GoString implements fmt.GoStringer, redacting IntegrationConfig environment values.
+func (ic IntegrationConfig) GoString() string {
+	return ic.String()
+}
+
+// LogValue implements slog.LogValuer, redacting ShellConfig environment values.
+func (sc ShellConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Int("env_keys", len(sc.Env)),
+	)
+}
+
+// String implements fmt.Stringer, redacting ShellConfig environment values.
+func (sc ShellConfig) String() string {
+	return fmt.Sprintf("ShellConfig{Env:[REDACTED count=%d]}", len(sc.Env))
+}
+
+// GoString implements fmt.GoStringer, redacting ShellConfig environment values.
+func (sc ShellConfig) GoString() string {
+	return sc.String()
+}
+
+// LogValue implements slog.LogValuer, redacting RotationRule source URLs and metadata values.
+func (r RotationRule) LogValue() slog.Value {
+	src := "[EMPTY]"
+	if r.SourceURL != "" {
+		src = "[REDACTED]"
+	}
+	return slog.GroupValue(
+		slog.String("secret", r.Secret),
+		slog.String("rotator", r.Rotator),
+		slog.String("source_url", src),
+		slog.Int("metadata_keys", len(r.Metadata)),
+	)
+}
+
+// String implements fmt.Stringer, redacting RotationRule source URLs and metadata values.
+func (r RotationRule) String() string {
+	src := "[EMPTY]"
+	if r.SourceURL != "" {
+		src = "[REDACTED]"
+	}
+	return fmt.Sprintf("RotationRule{Secret:%q, Rotator:%q, SourceURL:%s, Metadata:[REDACTED count=%d]}", r.Secret, r.Rotator, src, len(r.Metadata))
+}
+
+// GoString implements fmt.GoStringer, redacting RotationRule source URLs and metadata values.
+func (r RotationRule) GoString() string {
+	return r.String()
 }
 
 // LoadConfig loads configuration from ~/.locksmith/config.yml
