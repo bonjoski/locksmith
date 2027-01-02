@@ -3,13 +3,13 @@ module github.com/bonjoski/locksmith/v2
 go 1.27.5
 
 require (
-	github.com/bonjoski/kit v0.1.3
+	github.com/bonjoski/kit v0.1.5
 	github.com/bonjoski/kit/uds v0.1.0
 	github.com/danieljoos/wincred v1.2.3
 	github.com/julian-bruyers/winhello-go v1.1.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	go.uber.org/goleak v1.3.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0

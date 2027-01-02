@@ -14,11 +14,11 @@ Implementing roadmap features (next: Application-Level Access Control / Binary W
 - [ ] Implement Application-Level Access Control / Binary Whitelisting (Feature #3).
 
 ## Recent Changes
+- feat(resilience): add rotator breaker/retry, wg.Go, and errors.AsType
 - test(concurrency): adopt testing/synctest and goleak across runtime packages
 - feat(logging): adopt kit/logging slog and redact SPIFFE/config secrets
 - fix(lint): clear golangci-lint v2 push-ratchet issues in cmd/locksmith/cmd
 - refactor(cmd): replace Cobra init() globals with App DI and split oversized CLI files
-- fix(gitsign,rotator): harden non-blocking regular-file open and add direct rotator HTTP tests
 
 ## Important Decisions
 - **Context Persistence**: Decided to use the `.memory` folder for persistent AI-readable context.

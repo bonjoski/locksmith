@@ -7,7 +7,7 @@ import (
 	kitbuildinfo "github.com/bonjoski/kit/buildinfo"
 )
 
-const Version = "3.7.0"
+const Version = "3.8.0"
 
 // Build provenance metadata injected at release build time via -ldflags,
 // falling back to Go build info (VCS revision / time) when unset.
