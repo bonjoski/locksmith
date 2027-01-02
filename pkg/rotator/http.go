@@ -30,10 +30,16 @@ var (
 	ErrRedirectBlocked = errors.New("rotator redirect rejected")
 )
 
+// WipeBytes zeroes b in place without being elided by dead-store elimination.
+//
 //go:noinline
-func wipeBytes(b []byte) {
+func WipeBytes(b []byte) {
 	clear(b)
 	runtime.KeepAlive(b)
+}
+
+func wipeBytes(b []byte) {
+	WipeBytes(b)
 }
 
 // ReadBoundedBody reads at most limit bytes from r, wiping partial buffers on error or overflow.

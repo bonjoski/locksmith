@@ -13,13 +13,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/kit/resilience"
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 )
 
 const OAuthResetRotatorID = "github-oauth-reset"
 const defaultGitHubAPIVersion = "2022-11-28"
 
-type OAuthResetRotator struct{}
+type OAuthResetRotator struct {
+	breakers    *rotator.TargetBreakers
+	retryConfig resilience.RetryConfig
+}
 
 func NewOAuthResetRotator() *OAuthResetRotator {
 	return &OAuthResetRotator{}
@@ -54,20 +58,13 @@ func (h *OAuthResetRotator) Rotate(ctx context.Context, input rotator.RotationIn
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
+	defer rotator.WipeBytes(payload)
 
-	respBytes, status, err := doOAuthResetRequest(ctx, input.Timeout, endpoint, clientID, clientSecret, payload)
+	respBytes, _, err := doOAuthResetRequest(ctx, input.Timeout, endpoint, clientID, clientSecret, payload, h.breakers, h.retryConfig)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
-	defer func() {
-		for i := range respBytes {
-			respBytes[i] = 0
-		}
-	}()
-
-	if status != http.StatusOK {
-		return rotator.RotationOutput{}, fmt.Errorf("github oauth token reset failed with status %d", status)
-	}
+	defer rotator.WipeBytes(respBytes)
 
 	return parseOAuthResetResponse(respBytes)
 }
@@ -107,7 +104,7 @@ func oauthResetPayload(currentValue []byte) ([]byte, error) {
 	return json.Marshal(map[string]string{"access_token": string(currentValue)})
 }
 
-func doOAuthResetRequest(ctx context.Context, timeout time.Duration, endpoint string, clientID string, clientSecret string, payload []byte) ([]byte, int, error) {
+func doOAuthResetRequest(ctx context.Context, timeout time.Duration, endpoint string, clientID string, clientSecret string, payload []byte, breakers *rotator.TargetBreakers, retryCfg resilience.RetryConfig) ([]byte, int, error) {
 	client := rotator.NewHTTPClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -118,18 +115,13 @@ func doOAuthResetRequest(ctx context.Context, timeout time.Duration, endpoint st
 	req.Header.Set("X-GitHub-Api-Version", defaultGitHubAPIVersion)
 	req.Header.Set("Authorization", basicAuthHeader(clientID, clientSecret))
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("github oauth token reset request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return respBytes, resp.StatusCode, nil
+	return rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "github oauth token reset",
+		Breakers:         breakers,
+		Retry:            retryCfg,
+		MaxBodyBytes:     rotator.MaxResponseBytes,
+		ExpectedStatuses: []int{http.StatusOK},
+	})
 }
 
 func parseOAuthResetResponse(respBytes []byte) (rotator.RotationOutput, error) {

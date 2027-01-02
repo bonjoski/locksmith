@@ -10,12 +10,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/kit/resilience"
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 )
 
 const FGPATReplaceRotatorID = "github-fgpat-replace"
 
-type FGPATReplaceRotator struct{}
+type FGPATReplaceRotator struct {
+	breakers    *rotator.TargetBreakers
+	retryConfig resilience.RetryConfig
+}
 
 func NewFGPATReplaceRotator() *FGPATReplaceRotator {
 	return &FGPATReplaceRotator{}
@@ -47,20 +51,13 @@ func (h *FGPATReplaceRotator) Rotate(ctx context.Context, input rotator.Rotation
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
+	defer rotator.WipeBytes(payload)
 
-	respBytes, status, err := postFGPATReplace(ctx, input.Timeout, endpoint, payload)
+	respBytes, _, err := postFGPATReplace(ctx, input.Timeout, endpoint, payload, h.breakers, h.retryConfig)
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
-	defer func() {
-		for i := range respBytes {
-			respBytes[i] = 0
-		}
-	}()
-
-	if status != http.StatusOK && status != http.StatusCreated {
-		return rotator.RotationOutput{}, fmt.Errorf("github fine-grained PAT replace failed with status %d", status)
-	}
+	defer rotator.WipeBytes(respBytes)
 
 	return parseFGPATReplaceResponse(respBytes)
 }
@@ -85,7 +82,7 @@ func fgpatReplacePayload(input rotator.RotationInput) ([]byte, error) {
 	})
 }
 
-func postFGPATReplace(ctx context.Context, timeout time.Duration, endpoint string, payload []byte) ([]byte, int, error) {
+func postFGPATReplace(ctx context.Context, timeout time.Duration, endpoint string, payload []byte, breakers *rotator.TargetBreakers, retryCfg resilience.RetryConfig) ([]byte, int, error) {
 	client := rotator.NewHTTPClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -94,18 +91,13 @@ func postFGPATReplace(ctx context.Context, timeout time.Duration, endpoint strin
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("github fine-grained PAT replace request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return respBytes, resp.StatusCode, nil
+	return rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "github fine-grained PAT replace",
+		Breakers:         breakers,
+		Retry:            retryCfg,
+		MaxBodyBytes:     rotator.MaxResponseBytes,
+		ExpectedStatuses: []int{http.StatusOK, http.StatusCreated},
+	})
 }
 
 func parseFGPATReplaceResponse(respBytes []byte) (rotator.RotationOutput, error) {

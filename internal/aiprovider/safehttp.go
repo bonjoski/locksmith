@@ -174,8 +174,7 @@ func sanitizeTransportError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var uErr *url.Error
-	if errors.As(err, &uErr) && uErr.Err != nil {
+	if uErr, ok := errors.AsType[*url.Error](err); ok && uErr.Err != nil {
 		return fmt.Errorf("%s request failed: %w", uErr.Op, uErr.Err)
 	}
 	return err

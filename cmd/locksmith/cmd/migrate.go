@@ -80,8 +80,7 @@ func runMigrateCmd(app *App, opts *migrateOptions, cmd *cobra.Command, args []st
 		Store:             store,
 	})
 	if err != nil {
-		var ffe *ux.FixForwardError
-		if errors.As(err, &ffe) {
+		if ffe, ok := errors.AsType[*ux.FixForwardError](err); ok {
 			if renderErr := ffe.Render(cmd.ErrOrStderr(), app.JSONOutput, app.ShowWhy); renderErr != nil {
 				return errors.Join(ffe, renderErr)
 			}

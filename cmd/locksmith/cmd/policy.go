@@ -60,8 +60,7 @@ func isPolicyExemptCobraCmd(cmd *cobra.Command) bool {
 
 func newInvalidPolicyFixForward(pErr error) *ux.FixForwardError {
 	field := "$"
-	var pe *epvp.PolicyError
-	if errors.As(pErr, &pe) && pe.Field != "" {
+	if pe, ok := errors.AsType[*epvp.PolicyError](pErr); ok && pe.Field != "" {
 		field = pe.Field
 	}
 	return &ux.FixForwardError{
@@ -78,8 +77,7 @@ func newInvalidPolicyFixForward(pErr error) *ux.FixForwardError {
 
 func newPolicyBlockFixForward(code string, pErr error, why string) *ux.FixForwardError {
 	field := "$"
-	var pe *epvp.PolicyError
-	if errors.As(pErr, &pe) && pe.Field != "" {
+	if pe, ok := errors.AsType[*epvp.PolicyError](pErr); ok && pe.Field != "" {
 		field = pe.Field
 	}
 	return &ux.FixForwardError{

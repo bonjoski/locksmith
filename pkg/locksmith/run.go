@@ -376,8 +376,7 @@ func startAndWaitWithSignals(ctx context.Context, cmd *exec.Cmd, afterStart func
 	<-exited
 
 	if waitErr != nil {
-		var exitError *exec.ExitError
-		if errors.As(waitErr, &exitError) {
+		if exitError, ok := errors.AsType[*exec.ExitError](waitErr); ok {
 			if ctx.Err() != nil {
 				return exitError.ExitCode(), ctx.Err()
 			}

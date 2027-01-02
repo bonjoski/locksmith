@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/kit/resilience"
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 	"golang.org/x/crypto/ssh"
 )
@@ -24,7 +25,10 @@ const (
 	GitHubAppInstallationTokenRotatorID = "github-app-installation-token" // #nosec G101 -- identifier label, not credential material
 )
 
-type AppInstallationTokenRotator struct{}
+type AppInstallationTokenRotator struct {
+	breakers    *rotator.TargetBreakers
+	retryConfig resilience.RetryConfig
+}
 
 type appTokenAuthInputs struct {
 	jwtIssuer      string
@@ -62,14 +66,14 @@ func (h *AppInstallationTokenRotator) Rotate(ctx context.Context, input rotator.
 	client := rotator.NewHTTPClient(input.Timeout)
 	installationID := auth.installationID
 	if installationID == "" {
-		installationID, err = discoverInstallationID(ctx, client, jwtToken, input.Selector.SourceURL, input.Selector.Metadata)
+		installationID, err = discoverInstallationIDWithResilience(ctx, client, jwtToken, input.Selector.SourceURL, input.Selector.Metadata, h.breakers, h.retryConfig)
 		if err != nil {
 			return rotator.RotationOutput{}, err
 		}
 	}
 
 	endpoint := installationTokenEndpoint(input.Selector.SourceURL, installationID)
-	return requestInstallationToken(ctx, client, jwtToken, endpoint)
+	return requestInstallationToken(ctx, client, jwtToken, endpoint, h.breakers, h.retryConfig)
 }
 
 func loadAppTokenAuthInputs(selector rotator.RotationSelector) (appTokenAuthInputs, error) {
@@ -129,7 +133,7 @@ func installationTokenEndpoint(sourceURL string, installationID string) string {
 	return endpoint
 }
 
-func requestInstallationToken(ctx context.Context, client *http.Client, jwtToken string, endpoint string) (rotator.RotationOutput, error) {
+func requestInstallationToken(ctx context.Context, client *http.Client, jwtToken string, endpoint string, breakers *rotator.TargetBreakers, retryCfg resilience.RetryConfig) (rotator.RotationOutput, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(`{}`)))
 	if err != nil {
 		return rotator.RotationOutput{}, err
@@ -139,25 +143,17 @@ func requestInstallationToken(ctx context.Context, client *http.Client, jwtToken
 	req.Header.Set("X-GitHub-Api-Version", defaultGitHubAPIVersion)
 	req.Header.Set("Authorization", "Bearer "+jwtToken)
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return rotator.RotationOutput{}, fmt.Errorf("github app installation token request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
+	respBytes, _, err := rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "github app installation token request",
+		Breakers:         breakers,
+		Retry:            retryCfg,
+		MaxBodyBytes:     rotator.MaxResponseBytes,
+		ExpectedStatuses: []int{http.StatusCreated},
+	})
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
-	defer func() {
-		for i := range respBytes {
-			respBytes[i] = 0
-		}
-	}()
-
-	if resp.StatusCode != http.StatusCreated {
-		return rotator.RotationOutput{}, fmt.Errorf("github app installation token request failed with status %d", resp.StatusCode)
-	}
+	defer rotator.WipeBytes(respBytes)
 
 	var result struct {
 		Token     string `json:"token"`
@@ -185,6 +181,10 @@ func requestInstallationToken(ctx context.Context, client *http.Client, jwtToken
 }
 
 func discoverInstallationID(ctx context.Context, client *http.Client, jwtToken string, sourceURL string, metadata map[string]string) (string, error) {
+	return discoverInstallationIDWithResilience(ctx, client, jwtToken, sourceURL, metadata, nil, resilience.RetryConfig{})
+}
+
+func discoverInstallationIDWithResilience(ctx context.Context, client *http.Client, jwtToken string, sourceURL string, metadata map[string]string, breakers *rotator.TargetBreakers, retryCfg resilience.RetryConfig) (string, error) {
 	listURL := fmt.Sprintf("%s/app/installations", githubAPIBaseFromSource(sourceURL))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
@@ -194,19 +194,15 @@ func discoverInstallationID(ctx context.Context, client *http.Client, jwtToken s
 	req.Header.Set("X-GitHub-Api-Version", defaultGitHubAPIVersion)
 	req.Header.Set("Authorization", "Bearer "+jwtToken)
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("github app installations lookup failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxListResponseBytes)
+	body, _, err := rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "github app installations lookup",
+		Breakers:         breakers,
+		Retry:            retryCfg,
+		MaxBodyBytes:     rotator.MaxListResponseBytes,
+		ExpectedStatuses: []int{http.StatusOK},
+	})
 	if err != nil {
 		return "", err
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("github app installations lookup failed with status %d", resp.StatusCode)
 	}
 
 	var installations []struct {

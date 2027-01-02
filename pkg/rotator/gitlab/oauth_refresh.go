@@ -11,12 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/kit/resilience"
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 )
 
 const OAuthRefreshRotatorID = "gitlab-oauth-refresh"
 
-type OAuthRefreshRotator struct{}
+type OAuthRefreshRotator struct {
+	breakers    *rotator.TargetBreakers
+	retryConfig resilience.RetryConfig
+}
 
 func NewOAuthRefreshRotator() *OAuthRefreshRotator {
 	return &OAuthRefreshRotator{}
@@ -98,25 +102,17 @@ func (h *OAuthRefreshRotator) Rotate(ctx context.Context, input rotator.Rotation
 	req.Header.Set("Accept", "application/json")
 
 	// #nosec G704 - Intentional HTTP call to user-configured GitLab instance for OAuth refresh
-	resp, err := client.Do(req)
-	if err != nil {
-		return rotator.RotationOutput{}, fmt.Errorf("gitlab oauth refresh request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
+	respBytes, _, err := rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "gitlab oauth refresh",
+		Breakers:         h.breakers,
+		Retry:            h.retryConfig,
+		MaxBodyBytes:     rotator.MaxResponseBytes,
+		ExpectedStatuses: []int{http.StatusOK},
+	})
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
-	defer func() {
-		for i := range respBytes {
-			respBytes[i] = 0
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return rotator.RotationOutput{}, fmt.Errorf("gitlab oauth refresh failed with status %d", resp.StatusCode)
-	}
+	defer rotator.WipeBytes(respBytes)
 
 	return parseOAuthRefreshResponse(respBytes)
 }

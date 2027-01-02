@@ -70,8 +70,7 @@ func RenderError(w io.Writer, err error, opts RenderErrorOptions) int {
 	if err == nil {
 		return 0
 	}
-	var ffe *FixForwardError
-	if errors.As(err, &ffe) {
+	if ffe, ok := errors.AsType[*FixForwardError](err); ok {
 		code := ffe.ExitCode
 		if code == 0 {
 			code = 1

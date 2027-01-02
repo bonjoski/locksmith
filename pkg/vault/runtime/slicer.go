@@ -344,12 +344,12 @@ type SlicerConfig struct {
 // WorkloadSlicer manages ephemeral in-memory AWS STS credential slicing, in-memory caching,
 // zeroization upon revocation/expiration, and child process anonymous descriptor injection.
 type WorkloadSlicer struct {
-	mu       sync.RWMutex
-	config   SlicerConfig
-	cache    map[string]*SlicedCredential
-	stopCh   chan struct{}
-	closed   bool
-	wg       sync.WaitGroup
+	mu     sync.RWMutex
+	config SlicerConfig
+	cache  map[string]*SlicedCredential
+	stopCh chan struct{}
+	closed bool
+	wg     sync.WaitGroup
 }
 
 // NewWorkloadSlicer initializes a zero-disk-residue workload credential slicer.
@@ -374,8 +374,7 @@ func NewWorkloadSlicer(cfg SlicerConfig) *WorkloadSlicer {
 		stopCh: make(chan struct{}),
 	}
 
-	s.wg.Add(1)
-	go s.cleanupLoop()
+	s.wg.Go(s.cleanupLoop)
 
 	return s
 }
@@ -386,7 +385,6 @@ func cacheKey(roleARN, sessionName string) string {
 
 // cleanupLoop periodically sweeps in-memory credentials, wiping any expired sessions with zeroes.
 func (s *WorkloadSlicer) cleanupLoop() {
-	defer s.wg.Done()
 	ticker := time.NewTicker(s.config.CleanupInterval)
 	defer ticker.Stop()
 

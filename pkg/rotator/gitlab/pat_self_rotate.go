@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/kit/resilience"
 	"github.com/bonjoski/locksmith/v2/pkg/rotator"
 )
 
@@ -20,7 +21,10 @@ const (
 	patSelfRotatePath      = "/api/v4/personal_access_tokens/self/rotate"
 )
 
-type PATSelfRotateRotator struct{}
+type PATSelfRotateRotator struct {
+	breakers    *rotator.TargetBreakers
+	retryConfig resilience.RetryConfig
+}
 
 func NewPATSelfRotateRotator() *PATSelfRotateRotator {
 	return &PATSelfRotateRotator{}
@@ -78,25 +82,17 @@ func (h *PATSelfRotateRotator) Rotate(ctx context.Context, input rotator.Rotatio
 	}
 
 	// #nosec G704 - Intentional HTTP call to user-configured GitLab instance for PAT rotation
-	resp, err := client.Do(req)
-	if err != nil {
-		return rotator.RotationOutput{}, fmt.Errorf("gitlab pat self-rotate request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := rotator.ReadBoundedBody(resp.Body, rotator.MaxResponseBytes)
+	respBytes, _, err := rotator.DoWithResilience(ctx, client, req, rotator.DoConfig{
+		Op:               "gitlab pat self-rotate",
+		Breakers:         h.breakers,
+		Retry:            h.retryConfig,
+		MaxBodyBytes:     rotator.MaxResponseBytes,
+		ExpectedStatuses: []int{http.StatusOK},
+	})
 	if err != nil {
 		return rotator.RotationOutput{}, err
 	}
-	defer func() {
-		for i := range respBytes {
-			respBytes[i] = 0
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return rotator.RotationOutput{}, fmt.Errorf("gitlab pat self-rotate failed with status %d", resp.StatusCode)
-	}
+	defer rotator.WipeBytes(respBytes)
 
 	return parsePATSelfRotateResponse(respBytes)
 }

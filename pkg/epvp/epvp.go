@@ -297,8 +297,7 @@ func LoadFromEnvValue(raw string, isSet bool) (Policy, bool, error) {
 	}
 	pol := DefaultPolicy()
 	if _, err := validator().LoadEnvValueInto(raw, true, &pol); err != nil {
-		var pe *kitepvp.PolicyError
-		if errors.As(err, &pe) {
+		if pe, ok := errors.AsType[*kitepvp.PolicyError](err); ok {
 			field := pe.Field
 			if pe.Code == "UNKNOWN_FIELD" {
 				field = "$"

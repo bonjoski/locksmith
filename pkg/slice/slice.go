@@ -166,9 +166,7 @@ func ZeroizeOnHandshakeContext(ctx context.Context, data []byte, handshakeDone <
 		hook.HandshakeComplete()
 		return hook
 	}
-	hook.wg.Add(1)
-	go func() {
-		defer hook.wg.Done()
+	hook.wg.Go(func() {
 		select {
 		case <-handshakeDone:
 			hook.HandshakeComplete()
@@ -176,7 +174,7 @@ func ZeroizeOnHandshakeContext(ctx context.Context, data []byte, handshakeDone <
 			hook.HandshakeComplete()
 		case <-hook.stopCh:
 		}
-	}()
+	})
 	return hook
 }
 
@@ -184,15 +182,13 @@ func ZeroizeOnHandshakeContext(ctx context.Context, data []byte, handshakeDone <
 // the credential slice when the handshake completes or hook.Cancel()/hook.HandshakeComplete() is called.
 func ZeroizeOnHandshake(data []byte, handshakeDone <-chan struct{}) *AuthZeroizeHook {
 	hook := NewAuthZeroizeHook(data)
-	hook.wg.Add(1)
-	go func() {
-		defer hook.wg.Done()
+	hook.wg.Go(func() {
 		select {
 		case <-handshakeDone:
 			hook.HandshakeComplete()
 		case <-hook.stopCh:
 		}
-	}()
+	})
 	return hook
 }
 

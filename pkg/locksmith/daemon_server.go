@@ -331,8 +331,7 @@ func (s *DaemonServer) handleConnection(conn net.Conn, readTimeout, writeTimeout
 		if errors.Is(err, io.EOF) {
 			return
 		}
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 			return
 		}
 		if setErr := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); setErr != nil {

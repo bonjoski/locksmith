@@ -201,7 +201,7 @@ func TestReadBoundedBody(t *testing.T) {
 
 func TestWipeBytesZeroesBuffer(t *testing.T) {
 	buf := []byte("sensitive-rotator-payload-0123456789")
-	wipeBytes(buf)
+	WipeBytes(buf)
 	for i, b := range buf {
 		if b != 0 {
 			t.Fatalf("buf[%d] = %d, want 0", i, b)
