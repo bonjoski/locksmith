@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 )
 
 func TestSliceCreationAndRead(t *testing.T) {
@@ -85,27 +84,22 @@ func TestAuthZeroizeHook(t *testing.T) {
 }
 
 func TestZeroizeOnHandshakeChannel(t *testing.T) {
-	secret := []byte("async-handshake-secret")
-	handshakeDone := make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		secret := []byte("async-handshake-secret")
+		handshakeDone := make(chan struct{})
 
-	hook := ZeroizeOnHandshake(secret, handshakeDone)
-	if hook.IsZeroized() {
-		t.Error("Hook should not be zeroized prior to channel send")
-	}
-
-	close(handshakeDone)
-
-	// Wait for goroutine to execute
-	for i := 0; i < 50; i++ {
+		hook := ZeroizeOnHandshake(secret, handshakeDone)
 		if hook.IsZeroized() {
-			break
+			t.Error("Hook should not be zeroized prior to channel send")
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
 
-	if !hook.IsZeroized() {
-		t.Error("Hook should be zeroized after handshakeDone channel was closed")
-	}
+		close(handshakeDone)
+		synctest.Wait()
+
+		if !hook.IsZeroized() {
+			t.Error("Hook should be zeroized after handshakeDone channel was closed")
+		}
+	})
 }
 
 func TestWrapConnWithZeroizeHook(t *testing.T) {

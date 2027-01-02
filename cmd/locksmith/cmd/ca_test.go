@@ -14,15 +14,21 @@ import (
 
 func assertNoGoroutineLeak(t *testing.T, label string, baseline int) {
 	t.Helper()
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(500 * time.Millisecond)
+	for {
 		if runtime.NumGoroutine() <= baseline {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := runtime.NumGoroutine(); got > baseline {
-		t.Errorf("goroutine leak after %s: baseline=%d current=%d", label, baseline, got)
+		select {
+		case <-deadline:
+			if got := runtime.NumGoroutine(); got > baseline {
+				t.Errorf("goroutine leak after %s: baseline=%d current=%d", label, baseline, got)
+			}
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -48,7 +54,21 @@ func testCAContainerExportRenewCancel(t *testing.T, env *testEnv, tempHome strin
 		done <- env.root.ExecuteContext(ctx)
 	}()
 
-	time.Sleep(50 * time.Millisecond)
+	// Wait for initial export artifact before cancelling the renew loop.
+	exportTicker := time.NewTicker(10 * time.Millisecond)
+	exportDeadline := time.After(2 * time.Second)
+waitExport:
+	for {
+		if _, err := os.Stat(filepath.Join(exportDir, "tls.crt")); err == nil {
+			break
+		}
+		select {
+		case <-exportDeadline:
+			break waitExport
+		case <-exportTicker.C:
+		}
+	}
+	exportTicker.Stop()
 	cancel()
 
 	select {
@@ -110,13 +130,20 @@ func testCAServeSpiffeCancel(t *testing.T, env *testEnv) {
 		done <- env.root.ExecuteContext(ctx)
 	}()
 
-	bindDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(bindDeadline) {
+	bindTicker := time.NewTicker(10 * time.Millisecond)
+	bindDeadline := time.After(2 * time.Second)
+waitBind:
+	for {
 		if _, statErr := os.Stat(sockPath); statErr == nil {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-bindDeadline:
+			break waitBind
+		case <-bindTicker.C:
+		}
 	}
+	bindTicker.Stop()
 	cancel()
 
 	select {

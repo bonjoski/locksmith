@@ -188,12 +188,19 @@ func startTestLeaseDaemon(t *testing.T, canary string) (string, <-chan error, co
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx) }()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(2 * time.Second)
+waitDaemon:
+	for {
 		if _, err := os.Lstat(sockPath); err == nil && locksmith.ProbeLeaseStatus(sockPath).DaemonReachable {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		select {
+		case <-deadline:
+			break waitDaemon
+		case <-ticker.C:
+		}
 	}
 	return sockPath, done, cancel
 }

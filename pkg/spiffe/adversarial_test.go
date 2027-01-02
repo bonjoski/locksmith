@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/ca"
 	"github.com/bonjoski/locksmith/v2/pkg/spiffe"
@@ -48,7 +47,7 @@ func TestAdversarial_PIDRecyclingDefense(t *testing.T) {
 	}
 
 	go func() { _ = ws.Start() }()
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 	defer func() { _ = ws.Stop(context.Background()) }()
 
 	client := newUnixHTTPClient(sockPath)
@@ -80,7 +79,7 @@ func TestAdversarial_TrustDomainConfusion(t *testing.T) {
 	}
 
 	go func() { _ = ws.Start() }()
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 	defer func() { _ = ws.Stop(context.Background()) }()
 
 	client := newUnixHTTPClient(sockPath)
@@ -114,7 +113,7 @@ func TestAdversarial_RateLimitThrottling(t *testing.T) {
 	}
 
 	go func() { _ = ws.Start() }()
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 	defer func() { _ = ws.Stop(context.Background()) }()
 
 	client := newUnixHTTPClient(sockPath)
@@ -161,12 +160,14 @@ func TestAdversarial_VsockBridgeUnattestedTCPSpoofing(t *testing.T) {
 	}
 
 	go func() { _ = ws.Start() }()
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "127.0.0.1:29099")
 	defer func() { _ = ws.Stop(context.Background()) }()
+
+	tcpClient := newNoKeepAliveHTTPClient()
 
 	// 1. Attack: Unauthenticated TCP connection attempting to forge an admin SVID
 	spoofReq, _ := http.NewRequest("GET", "http://127.0.0.1:29099/v1/svid?spiffe_id=spiffe://bonjoski.local/ns/prod/sa/admin", nil)
-	resp, err := http.DefaultClient.Do(spoofReq)
+	resp, err := tcpClient.Do(spoofReq)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -180,7 +181,7 @@ func TestAdversarial_VsockBridgeUnattestedTCPSpoofing(t *testing.T) {
 	authSpoofReq, _ := http.NewRequest("GET", "http://127.0.0.1:29099/v1/svid?spiffe_id=spiffe://bonjoski.local/ns/prod/sa/admin", nil)
 	authSpoofReq.Header.Set("X-Locksmith-Bridge-Token", "secure-bridge-secret-token")
 	authSpoofReq.Header.Set("X-Locksmith-CID", "3")
-	authResp, err := http.DefaultClient.Do(authSpoofReq)
+	authResp, err := tcpClient.Do(authSpoofReq)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -299,14 +300,14 @@ func TestAdversarial_HMACBridgeCIDTransposition(t *testing.T) {
 		_ = server.Stop(context.Background())
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "127.0.0.1:29199")
 	select {
 	case err := <-errCh:
 		t.Fatalf("server.Start() failed immediately: %v", err)
 	default:
 	}
 
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := newNoKeepAliveHTTPClient()
 
 	// 1. CID 4 presents token for CID 4 but claims X-Locksmith-CID: 3 (Transposition attack)
 	reqSpoof, err := http.NewRequest("GET", "http://127.0.0.1:29199/v1/svid?spiffe_id=spiffe://bonjoski.local/vm/cid/3", nil)
@@ -314,7 +315,7 @@ func TestAdversarial_HMACBridgeCIDTransposition(t *testing.T) {
 		t.Fatalf("Failed to create request: %v", err)
 	}
 	reqSpoof.Header.Set("X-Locksmith-Bridge-Token", tokenCID4) // Token for CID 4
-	reqSpoof.Header.Set("X-Locksmith-CID", "3")                 // Claiming CID 3
+	reqSpoof.Header.Set("X-Locksmith-CID", "3")                // Claiming CID 3
 	respSpoof, err := client.Do(reqSpoof)
 	if err != nil {
 		t.Fatalf("Request failed: %v", err)
@@ -473,9 +474,9 @@ func TestAdversarial_LCK05_CompositeRateLimitIsolatesMicroVMCIDs(t *testing.T) {
 			t.Logf("server stop: %v", stopErr)
 		}
 	}()
-	time.Sleep(80 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "127.0.0.1:29299")
 
-	tcpClient := &http.Client{Timeout: 2 * time.Second}
+	tcpClient := newNoKeepAliveHTTPClient()
 	floodCID3AndVerifyThrottled(t, tcpClient, tokenCID3)
 	verifyCID4AndUDSNotThrottled(t, tcpClient, tokenCID4, sockPath)
 }

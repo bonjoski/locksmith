@@ -275,23 +275,25 @@ func TestAuditIntegration_SocketLivenessRevocation(t *testing.T) {
 		t.Fatalf("failed to grant lease: %v", err)
 	}
 
-	// Wait for TTL expiration
-	time.Sleep(150 * time.Millisecond)
-
-	// Verify expiration was audited as REVOKED
-	f, err := os.Open(auditFile)
-	if err != nil {
-		t.Fatalf("failed to open audit file: %v", err)
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
+	// Wait for TTL expiration to be audited as REVOKED
 	var events []audit.Event
-	for scanner.Scan() {
-		var ev audit.Event
-		_ = json.Unmarshal(scanner.Bytes(), &ev)
-		events = append(events, ev)
-	}
+	waitForCondition(t, 2*time.Second, "audit log REVOKED event", func() bool {
+		f, err := os.Open(auditFile)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+
+		events = nil
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			var ev audit.Event
+			if json.Unmarshal(scanner.Bytes(), &ev) == nil {
+				events = append(events, ev)
+			}
+		}
+		return len(events) >= 2 && events[len(events)-1].Outcome == audit.OutcomeRevoked
+	})
 
 	if len(events) < 2 {
 		t.Fatalf("expected at least 2 events (GRANTED, REVOKED), got %d", len(events))

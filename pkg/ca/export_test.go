@@ -229,7 +229,6 @@ func assertCertSANs(t *testing.T, cert *x509.Certificate, expectedURI string, ex
 
 func assertAtomicRotation(t *testing.T, rootCA *ca.CA, opts *ca.ExportOptions, outDir string, origKey []byte) {
 	t.Helper()
-	time.Sleep(10 * time.Millisecond)
 	if err := rootCA.ExportContainerCerts(opts); err != nil {
 		t.Fatalf("rotation ExportContainerCerts failed: %v", err)
 	}

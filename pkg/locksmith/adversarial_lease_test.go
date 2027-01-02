@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
@@ -75,18 +76,7 @@ func TestAdversarial_SocketPermissionsHardening(t *testing.T) {
 	}()
 
 	// Wait for socket creation
-	var fi os.FileInfo
-	for i := 0; i < 20; i++ {
-		var err error
-		fi, err = os.Stat(sockPath)
-		if err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if fi == nil {
-		t.Fatal("socket file was not created")
-	}
+	fi := waitForSocketStat(t, sockPath)
 
 	// Verify permissions: must NOT have group or other read/write permissions
 	if os.Getenv("OS") == "Windows_NT" || os.PathSeparator == '\\' {
@@ -102,42 +92,45 @@ func TestAdversarial_SocketPermissionsHardening(t *testing.T) {
 // ADV-P2-03: Orphaned Lease Scavenging under Client Crash (VAL-05)
 // When a child process is hard-killed (e.g. SIGKILL), the lease must be reclaimed automatically.
 func TestAdversarial_OrphanedLeaseZombieReclamation(t *testing.T) {
-	store := &mockSecretStore{secrets: map[string][]byte{"SECRET": []byte("data")}}
-	lm := NewLeaseManager(store, LeaseManagerOptions{
-		DefaultTTL:    10 * time.Minute,
-		WatchInterval: 25 * time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		store := &mockSecretStore{secrets: map[string][]byte{"SECRET": []byte("data")}}
+		lm := NewLeaseManager(store, LeaseManagerOptions{
+			DefaultTTL:    10 * time.Minute,
+			WatchInterval: 25 * time.Millisecond,
+		})
+		defer lm.Close()
+
+		// Simulate dead PID
+		ghostPID := 99999991
+		ghostStartTime := int64(5555)
+		peer := &protocol.PeerCredentials{PID: ghostPID, StartTime: ghostStartTime}
+
+		resp, err := lm.RequestLease(&protocol.LeaseRequest{
+			Version:          protocol.ProtocolVersion,
+			Action:           protocol.ActionRequestLease,
+			ClientPID:        ghostPID,
+			ProcessStartTime: ghostStartTime,
+			SecretName:       "SECRET",
+			LeaseTTL:         5 * time.Minute,
+		}, peer)
+		if err != nil || resp.Status != protocol.StatusGranted {
+			t.Fatalf("failed to request lease: %v", err)
+		}
+
+		// Verify active count is 1 initially
+		if lm.ActiveCount() != 1 {
+			t.Fatalf("expected 1 active lease, got %d", lm.ActiveCount())
+		}
+
+		// Advance virtual clock so watcher discovers ghostPID does not exist and scavenges it
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+
+		if lm.ActiveCount() != 0 {
+			t.Fatalf("CRITICAL: Orphaned lease was not scavenged! Active count: %d", lm.ActiveCount())
+		}
+		t.Log("PASS: Orphaned lease successfully identified and cleaned up by liveness watcher")
 	})
-	defer lm.Close()
-
-	// Simulate dead PID
-	ghostPID := 99999991
-	ghostStartTime := int64(5555)
-	peer := &protocol.PeerCredentials{PID: ghostPID, StartTime: ghostStartTime}
-
-	resp, err := lm.RequestLease(&protocol.LeaseRequest{
-		Version:          protocol.ProtocolVersion,
-		Action:           protocol.ActionRequestLease,
-		ClientPID:        ghostPID,
-		ProcessStartTime: ghostStartTime,
-		SecretName:       "SECRET",
-		LeaseTTL:         5 * time.Minute,
-	}, peer)
-	if err != nil || resp.Status != protocol.StatusGranted {
-		t.Fatalf("failed to request lease: %v", err)
-	}
-
-	// Verify active count is 1 initially
-	if lm.ActiveCount() != 1 {
-		t.Fatalf("expected 1 active lease, got %d", lm.ActiveCount())
-	}
-
-	// Within 150ms, watcher must discover ghostPID does not exist and scavenge it
-	time.Sleep(150 * time.Millisecond)
-
-	if lm.ActiveCount() != 0 {
-		t.Fatalf("CRITICAL: Orphaned lease was not scavenged! Active count: %d", lm.ActiveCount())
-	}
-	t.Log("PASS: Orphaned lease successfully identified and cleaned up by liveness watcher")
 }
 
 // ADV-P2-04: Session Ticket Wildcard & Prefix Hijack
@@ -224,18 +217,7 @@ func TestAdversarial_DaemonSocketPayloadBomb(t *testing.T) {
 		_ = server.ListenAndServe(ctx)
 	}()
 
-	var conn net.Conn
-	for i := 0; i < 20; i++ {
-		var err error
-		conn, err = net.Dial("unix", sockPath)
-		if err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if conn == nil {
-		t.Fatal("failed to connect to socket")
-	}
+	conn := dialUnixSocketReady(t, sockPath)
 	defer conn.Close()
 
 	// Send 500KB garbage payload (exceeding 64KB daemon read buffer)

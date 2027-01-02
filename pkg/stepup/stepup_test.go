@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/stepup"
@@ -88,26 +89,28 @@ func TestStepUp_Expiration(t *testing.T) {
 		return nil
 	}
 
-	req := stepup.StepUpRequest{
-		Challenge: "Format NVMe Block Device",
-		Severity:  stepup.SeverityHigh,
-		TTL:       10 * time.Millisecond,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		req := stepup.StepUpRequest{
+			Challenge: "Format NVMe Block Device",
+			Severity:  stepup.SeverityHigh,
+			TTL:       10 * time.Millisecond,
+		}
 
-	token, err := stepup.Authorize(context.Background(), req,
-		stepup.WithAuthenticator(mockAuth),
-		stepup.WithPrivateKey(priv),
-	)
-	if err != nil {
-		t.Fatalf("Authorize failed: %v", err)
-	}
+		token, err := stepup.Authorize(context.Background(), req,
+			stepup.WithAuthenticator(mockAuth),
+			stepup.WithPrivateKey(priv),
+		)
+		if err != nil {
+			t.Fatalf("Authorize failed: %v", err)
+		}
 
-	// Wait for expiration
-	time.Sleep(1500 * time.Millisecond)
+		// Advance virtual clock past token TTL
+		time.Sleep(1500 * time.Millisecond)
 
-	if _, err := stepup.Verify(token.RawToken, pub); err == nil {
-		t.Errorf("expected token to be expired, but verification succeeded")
-	}
+		if _, err := stepup.Verify(token.RawToken, pub); err == nil {
+			t.Errorf("expected token to be expired, but verification succeeded")
+		}
+	})
 }
 
 func TestStepUp_TamperedPayload(t *testing.T) {

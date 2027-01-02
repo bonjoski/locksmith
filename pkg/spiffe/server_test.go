@@ -16,6 +16,39 @@ import (
 	"github.com/bonjoski/locksmith/v2/pkg/spiffe"
 )
 
+func newNoKeepAliveHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+		Timeout: 2 * time.Second,
+	}
+}
+
+func waitForWorkloadServer(t *testing.T, sockPath, tcpAddr string) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(2 * time.Second)
+	for {
+		if conn, err := net.DialTimeout("unix", sockPath, 50*time.Millisecond); err == nil {
+			_ = conn.Close()
+			if tcpAddr == "" {
+				return
+			}
+			if tcpConn, err := net.DialTimeout("tcp", tcpAddr, 50*time.Millisecond); err == nil {
+				_ = tcpConn.Close()
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("workload server did not become ready (sock=%s tcp=%s)", sockPath, tcpAddr)
+		case <-ticker.C:
+		}
+	}
+}
+
 func newUnixHTTPClient(sockPath string) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
@@ -153,7 +186,7 @@ func TestWorkloadServer_EndToEnd(t *testing.T) {
 		}
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 
 	client := newUnixHTTPClient(sockPath)
 
@@ -198,10 +231,12 @@ func TestWorkloadServer_VsockBridge(t *testing.T) {
 		_ = ws.Start()
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "127.0.0.1:19099")
+
+	tcpClient := newNoKeepAliveHTTPClient()
 
 	// 1. Unauthenticated request over TCP bridge must be rejected with 403 Forbidden
-	unauthResp, err := http.Get("http://127.0.0.1:19099/v1/svid")
+	unauthResp, err := tcpClient.Get("http://127.0.0.1:19099/v1/svid")
 	if err != nil {
 		t.Fatalf("GET /v1/svid failed: %v", err)
 	}
@@ -215,7 +250,7 @@ func TestWorkloadServer_VsockBridge(t *testing.T) {
 	req.Header.Set("X-Locksmith-Bridge-Token", "test-secret-bridge-token")
 	req.Header.Set("X-Locksmith-CID", "3")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := tcpClient.Do(req)
 	if err != nil {
 		t.Fatalf("authenticated GET /v1/svid failed: %v", err)
 	}

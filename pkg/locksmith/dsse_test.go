@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -32,21 +33,7 @@ func startTestDaemon(t *testing.T, store SecretGetter) (string, *LeaseManager, f
 		_ = server.ListenAndServe(ctx)
 	}()
 
-	ready := false
-	for i := 0; i < 40; i++ {
-		conn, err := net.DialTimeout("unix", sockPath, 50*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			ready = true
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !ready {
-		cancel()
-		<-done
-		t.Fatalf("daemon socket %s did not become ready", sockPath)
-	}
+	_ = dialUnixSocketReady(t, sockPath).Close()
 
 	cleanup := func() {
 		cancel()
@@ -308,7 +295,7 @@ func TestDaemonServer_ChunkedUDS(t *testing.T) {
 		if _, err := conn.Write(reqBytes[off:end]); err != nil {
 			t.Fatalf("chunked write failed at offset %d: %v", off, err)
 		}
-		time.Sleep(1 * time.Millisecond)
+		runtime.Gosched()
 	}
 
 	var resp protocol.SignDSSEResponse

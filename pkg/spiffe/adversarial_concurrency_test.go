@@ -64,7 +64,7 @@ func TestAdversarial_MultiAgentConcurrencyStress(t *testing.T) {
 	}()
 
 	client := newUnixHTTPClient(sockPath)
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 
 	var wg sync.WaitGroup
 	numWorkers := 16
@@ -157,7 +157,7 @@ func TestAdversarial_HeaderSmugglingOverUnixSocket(t *testing.T) {
 	}()
 
 	client := newUnixHTTPClient(sockPath)
-	time.Sleep(50 * time.Millisecond)
+	waitForWorkloadServer(t, sockPath, "")
 
 	// Attempt to smuggle CID 4 bridge credentials over the local Unix domain socket
 	req, err := http.NewRequest("GET", "http://localhost/v1/svid", nil)

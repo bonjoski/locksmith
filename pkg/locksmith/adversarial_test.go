@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bonjoski/locksmith/v2/pkg/ca"
@@ -26,8 +27,8 @@ import (
 )
 
 // TestAdversarial_LCK02_DiskCacheBoundaryAndAtomicWrite verifies:
-// 1. validatePath enforces strict directory-separator boundaries (blocking sibling-prefix bypasses),
-//    NUL bytes, leading slashes, and traversal segments.
+//  1. validatePath enforces strict directory-separator boundaries (blocking sibling-prefix bypasses),
+//     NUL bytes, leading slashes, and traversal segments.
 func assertLCK02BadKeys(t *testing.T, dc *DiskCache) {
 	t.Helper()
 	badKeys := []string{
@@ -264,14 +265,8 @@ func startLCK03Daemon(t *testing.T, lm *LeaseManager, sockPath string, pub *mlds
 		}
 	}()
 
-	for i := 0; i < 30; i++ {
-		c, dialErr := net.Dial("unix", sockPath)
-		if dialErr == nil {
-			_ = c.Close()
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	conn := dialUnixSocketReady(t, sockPath)
+	_ = conn.Close()
 
 	return func() {
 		cancel()
@@ -533,6 +528,7 @@ func (b *countingSlowBackend) List(service string, useBiometrics bool, prompt st
 // prompts) and receive isolated secret buffers.
 func TestAdversarial_LCK06_ColdCacheSingleflightCoalescing(t *testing.T) {
 	t.Setenv("LOCKSMITH_AUDIT_PATH", filepath.Join(t.TempDir(), "audit.jsonl"))
+	cacheDir := t.TempDir()
 
 	secJSON, err := json.Marshal(Secret{
 		Value:     []byte("coalesced-touchid-secret-value"),
@@ -543,53 +539,55 @@ func TestAdversarial_LCK06_ColdCacheSingleflightCoalescing(t *testing.T) {
 		t.Fatalf("marshal secret: %v", err)
 	}
 
-	backend := &countingSlowBackend{
-		payload: secJSON,
-		delay:   50 * time.Millisecond,
-	}
-	ls := &Locksmith{
-		Service: "singleflight-test",
-		Backend: backend,
-		Cache:   &DiskCache{Dir: t.TempDir()},
-	}
-
-	const numAgents = 8
-	results := make([][]byte, numAgents)
-	errs := make([]error, numAgents)
-
-	startBarrier := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < numAgents; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			<-startBarrier
-			results[idx], errs[idx] = ls.Get("cold-secret")
-		}(i)
-	}
-	close(startBarrier)
-	wg.Wait()
-
-	for i := 0; i < numAgents; i++ {
-		if errs[i] != nil {
-			t.Fatalf("agent %d failed: %v", i, errs[i])
+	synctest.Test(t, func(t *testing.T) {
+		backend := &countingSlowBackend{
+			payload: secJSON,
+			delay:   50 * time.Millisecond,
 		}
-		if string(results[i]) != "coalesced-touchid-secret-value" {
-			t.Fatalf("agent %d received wrong value: %q", i, string(results[i]))
+		ls := &Locksmith{
+			Service: "singleflight-test",
+			Backend: backend,
+			Cache:   &DiskCache{Dir: cacheDir},
 		}
-	}
 
-	if gotCalls := backend.gets.Load(); gotCalls != 1 {
-		t.Fatalf("CRITICAL (LCK-06): expected singleflight to coalesce 8 cold-cache gets into 1 backend call, got %d", gotCalls)
-	}
+		const numAgents = 8
+		results := make([][]byte, numAgents)
+		errs := make([]error, numAgents)
 
-	// Zeroize agent 0's buffer and ensure agents 1..7 are unaffected (no shared backing array).
-	slice.ExplicitBzero(results[0])
-	for i := 1; i < numAgents; i++ {
-		if string(results[i]) != "coalesced-touchid-secret-value" {
-			t.Fatalf("CRITICAL (LCK-06): zeroizing caller 0 buffer corrupted caller %d buffer!", i)
+		startBarrier := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < numAgents; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-startBarrier
+				results[idx], errs[idx] = ls.Get("cold-secret")
+			}(i)
 		}
-	}
+		close(startBarrier)
+		wg.Wait()
+
+		for i := 0; i < numAgents; i++ {
+			if errs[i] != nil {
+				t.Fatalf("agent %d failed: %v", i, errs[i])
+			}
+			if string(results[i]) != "coalesced-touchid-secret-value" {
+				t.Fatalf("agent %d received wrong value: %q", i, string(results[i]))
+			}
+		}
+
+		if gotCalls := backend.gets.Load(); gotCalls != 1 {
+			t.Fatalf("CRITICAL (LCK-06): expected singleflight to coalesce 8 cold-cache gets into 1 backend call, got %d", gotCalls)
+		}
+
+		// Zeroize agent 0's buffer and ensure agents 1..7 are unaffected (no shared backing array).
+		slice.ExplicitBzero(results[0])
+		for i := 1; i < numAgents; i++ {
+			if string(results[i]) != "coalesced-touchid-secret-value" {
+				t.Fatalf("CRITICAL (LCK-06): zeroizing caller 0 buffer corrupted caller %d buffer!", i)
+			}
+		}
+	})
 }
 
 func TestBinaryAccess_RealExeHashes(t *testing.T) {

@@ -37,14 +37,20 @@ func TestStartAndWaitDocker_NoGoroutineLeak(t *testing.T) {
 		}
 	})
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(500 * time.Millisecond)
+	for {
 		if runtime.NumGoroutine() <= baseline {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := runtime.NumGoroutine(); got > baseline+1 {
-		t.Fatalf("goroutine leak detected: baseline=%d current=%d", baseline, got)
+		select {
+		case <-deadline:
+			if got := runtime.NumGoroutine(); got > baseline+1 {
+				t.Fatalf("goroutine leak detected: baseline=%d current=%d", baseline, got)
+			}
+			return
+		case <-ticker.C:
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	stdruntime "runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -104,53 +105,56 @@ func TestSlicer_InMemoryCaching(t *testing.T) {
 }
 
 func TestSlicer_ExpirationAndAutoZeroize(t *testing.T) {
-	slicer := NewWorkloadSlicer(SlicerConfig{
-		DefaultTTL:      100 * time.Millisecond,
-		CleanupInterval: 20 * time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		slicer := NewWorkloadSlicer(SlicerConfig{
+			DefaultTTL:      100 * time.Millisecond,
+			CleanupInterval: 20 * time.Millisecond,
+		})
+		defer slicer.Close()
+
+		req := WorkloadRequest{
+			RoleARN:     "arn:aws:iam::123456789012:role/ShortLivedRole",
+			SessionName: "short-lived-session",
+			Duration:    100 * time.Millisecond,
+		}
+
+		cred, err := slicer.GetCredentials(context.Background(), req)
+		if err != nil {
+			t.Fatalf("GetCredentials failed: %v", err)
+		}
+
+		if cred.IsExpired() {
+			t.Fatal("expected credentials to be fresh immediately after generation")
+		}
+
+		// Advance virtual clock for expiration and background sweeper
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+
+		if !cred.IsExpired() {
+			t.Fatal("expected credentials to be expired after wait duration")
+		}
+		if !cred.IsZeroized() {
+			t.Fatal("expected credentials to be zeroized by background sweep")
+		}
+
+		_, err = cred.STSCredentials()
+		if !errors.Is(err, ErrCredentialsZeroized) && !errors.Is(err, ErrCredentialsExpired) {
+			t.Fatalf("expected ErrCredentialsZeroized or ErrCredentialsExpired, got %v", err)
+		}
+
+		// Next request should generate fresh credentials
+		freshCred, err := slicer.GetCredentials(context.Background(), req)
+		if err != nil {
+			t.Fatalf("GetCredentials for refreshed session failed: %v", err)
+		}
+		if freshCred.IsZeroized() {
+			t.Fatal("refreshed credential should not be zeroized")
+		}
+		if string(freshCred.AccessKeyID) == string(cred.AccessKeyID) {
+			t.Fatal("expected new distinct access key after expiration")
+		}
 	})
-	defer slicer.Close()
-
-	req := WorkloadRequest{
-		RoleARN:     "arn:aws:iam::123456789012:role/ShortLivedRole",
-		SessionName: "short-lived-session",
-		Duration:    100 * time.Millisecond,
-	}
-
-	cred, err := slicer.GetCredentials(context.Background(), req)
-	if err != nil {
-		t.Fatalf("GetCredentials failed: %v", err)
-	}
-
-	if cred.IsExpired() {
-		t.Fatal("expected credentials to be fresh immediately after generation")
-	}
-
-	// Wait for expiration and background sweeper
-	time.Sleep(250 * time.Millisecond)
-
-	if !cred.IsExpired() {
-		t.Fatal("expected credentials to be expired after wait duration")
-	}
-	if !cred.IsZeroized() {
-		t.Fatal("expected credentials to be zeroized by background sweep")
-	}
-
-	_, err = cred.STSCredentials()
-	if !errors.Is(err, ErrCredentialsZeroized) && !errors.Is(err, ErrCredentialsExpired) {
-		t.Fatalf("expected ErrCredentialsZeroized or ErrCredentialsExpired, got %v", err)
-	}
-
-	// Next request should generate fresh credentials
-	freshCred, err := slicer.GetCredentials(context.Background(), req)
-	if err != nil {
-		t.Fatalf("GetCredentials for refreshed session failed: %v", err)
-	}
-	if freshCred.IsZeroized() {
-		t.Fatal("refreshed credential should not be zeroized")
-	}
-	if string(freshCred.AccessKeyID) == string(cred.AccessKeyID) {
-		t.Fatal("expected new distinct access key after expiration")
-	}
 }
 
 func TestSlicer_GeneratorFallbackToEmulator(t *testing.T) {

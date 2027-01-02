@@ -364,7 +364,21 @@ func TestAcceptance_NoPlaintextFallback(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed starting serve-spiffe: %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// Wait for the child process to bind its socket (or up to 300ms) before terminating.
+	sockTicker := time.NewTicker(10 * time.Millisecond)
+	sockDeadline := time.After(300 * time.Millisecond)
+waitSock:
+	for {
+		if _, statErr := os.Stat(sockPath); statErr == nil {
+			break
+		}
+		select {
+		case <-sockDeadline:
+			break waitSock
+		case <-sockTicker.C:
+		}
+	}
+	sockTicker.Stop()
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()

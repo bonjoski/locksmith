@@ -45,21 +45,9 @@ func startBackpressureDaemon(t *testing.T, maxConns int, readTimeout, writeTimeo
 	}()
 
 	// Wait for the 0600 socket without dialing a throwaway connection that could transiently occupy a connSem slot.
-	deadline := time.Now().Add(2 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		if socketReady(sockPath) {
-			ready = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !ready {
-		cancel()
-		_ = srv.Close()
-		_ = os.RemoveAll(tmpDir)
-		t.Fatalf("locksmith daemon did not start in time")
-	}
+	waitForCondition(t, 2*time.Second, "locksmith daemon socket ready", func() bool {
+		return socketReady(sockPath)
+	})
 
 	return srv, sockPath, func() {
 		cancel()
@@ -97,7 +85,9 @@ func holdPartialConns(t *testing.T, sockPath string, count int) []net.Conn {
 
 func waitForSaturation(t *testing.T, srv *DaemonServer, sockPath string, maxConns int, ping []byte) {
 	t.Helper()
-	probeDeadline := time.Now().Add(time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	probeDeadline := time.After(time.Second)
 	for {
 		beforeProbe := srv.RejectedConns()
 		if probe, err := net.DialTimeout("unix", sockPath, time.Second); err == nil {
@@ -109,10 +99,11 @@ func waitForSaturation(t *testing.T, srv *DaemonServer, sockPath string, maxConn
 		if srv.RejectedConns() > beforeProbe {
 			return
 		}
-		if time.Now().After(probeDeadline) {
+		select {
+		case <-probeDeadline:
 			t.Fatalf("daemon did not saturate at maxConns=%d", maxConns)
+		case <-ticker.C:
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -156,7 +147,9 @@ func runPingBurst(sockPath string, burstSize int, ping []byte) (int, []string) {
 
 func waitForDaemonPong(t *testing.T, sockPath string, ping []byte) {
 	t.Helper()
-	recoverDeadline := time.Now().Add(time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	recoverDeadline := time.After(time.Second)
 	for {
 		c, err := net.DialTimeout("unix", sockPath, time.Second)
 		if err != nil {
@@ -169,10 +162,11 @@ func waitForDaemonPong(t *testing.T, sockPath string, ping []byte) {
 		if rErr == nil && strings.Contains(line, `"PONG"`) {
 			return
 		}
-		if time.Now().After(recoverDeadline) {
+		select {
+		case <-recoverDeadline:
 			t.Fatalf("daemon did not recover after releasing slots: %v", rErr)
+		case <-ticker.C:
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -235,7 +229,9 @@ func TestDaemonServer_SlowReadDeadlineExpires(t *testing.T) {
 	}
 
 	// Verify the single semaphore permit was released cleanly after the read-deadline exit.
-	recoverDeadline := time.Now().Add(time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	recoverDeadlineCh := time.After(time.Second)
 	for {
 		rec, err := net.DialTimeout("unix", sockPath, time.Second)
 		if err != nil {
@@ -248,10 +244,11 @@ func TestDaemonServer_SlowReadDeadlineExpires(t *testing.T) {
 		if rErr == nil && strings.Contains(line, `"PONG"`) {
 			break
 		}
-		if time.Now().After(recoverDeadline) {
+		select {
+		case <-recoverDeadlineCh:
 			t.Fatalf("daemon did not release slot after read timeout: %v", rErr)
+		case <-ticker.C:
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -288,14 +285,9 @@ func TestDaemonServer_WriteDeadlineConnRefreshes(t *testing.T) {
 
 func waitForSocketReady(t *testing.T, sockPath string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if socketReady(sockPath) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("socket %s did not become ready in time", sockPath)
+	waitForCondition(t, 2*time.Second, "socket "+sockPath+" ready", func() bool {
+		return socketReady(sockPath)
+	})
 }
 
 func assertDaemonPong(t *testing.T, sockPath string) {

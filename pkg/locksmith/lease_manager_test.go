@@ -13,6 +13,58 @@ import (
 	"github.com/bonjoski/locksmith/v2/pkg/protocol"
 )
 
+func dialUnixSocketReady(t *testing.T, sockPath string) net.Conn {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(2 * time.Second)
+	for {
+		conn, err := net.DialTimeout("unix", sockPath, 50*time.Millisecond)
+		if err == nil {
+			return conn
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("failed to connect to daemon socket %s: %v", sockPath, err)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForSocketStat(t *testing.T, sockPath string) os.FileInfo {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(2 * time.Second)
+	for {
+		if fi, err := os.Stat(sockPath); err == nil {
+			return fi
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("socket file %s was not created", sockPath)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(timeout)
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", desc)
+		case <-ticker.C:
+		}
+	}
+}
+
 type mockSecretStore struct {
 	secrets map[string][]byte
 }
@@ -222,12 +274,10 @@ func TestLeaseManager_OrphanedPIDLivenessScavenging(t *testing.T) {
 		t.Fatalf("expected granted initially, got %s (%s)", resp.Status, resp.Error)
 	}
 
-	// Watcher should detect that deadPID does not exist and scavenge it within ~100ms
-	time.Sleep(150 * time.Millisecond)
-
-	if lm.ActiveCount() != 0 {
-		t.Fatalf("expected orphaned lease to be scavenged, but active count is %d", lm.ActiveCount())
-	}
+	// Watcher should detect that deadPID does not exist and scavenge it
+	waitForCondition(t, 2*time.Second, "orphaned lease to be scavenged", func() bool {
+		return lm.ActiveCount() == 0
+	})
 }
 
 func TestDaemonServer_SocketEndToEnd(t *testing.T) {
@@ -253,18 +303,7 @@ func TestDaemonServer_SocketEndToEnd(t *testing.T) {
 	}()
 
 	// Wait for socket to become ready
-	var conn net.Conn
-	var dialErr error
-	for i := 0; i < 20; i++ {
-		conn, dialErr = net.Dial("unix", sockPath)
-		if dialErr == nil {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if dialErr != nil {
-		t.Fatalf("failed to connect to daemon socket: %v", dialErr)
-	}
+	conn := dialUnixSocketReady(t, sockPath)
 
 	// 1. Send Ping
 	pingPayload, _ := json.Marshal(map[string]any{
@@ -344,14 +383,7 @@ func TestDaemonServer_SocketListLeases(t *testing.T) {
 	}()
 
 	// Wait for socket
-	for i := 0; i < 20; i++ {
-		conn, err := net.Dial("unix", sockPath)
-		if err == nil {
-			conn.Close()
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	_ = dialUnixSocketReady(t, sockPath).Close()
 
 	myPID := os.Getpid()
 	myStartTime, _ := protocol.GetProcessStartTime(myPID)
@@ -439,13 +471,8 @@ func TestLeaseManager_SpiffeWorkloadIdentityAndAmbientSecrets(t *testing.T) {
 		_ = server.ListenAndServe(ctx)
 	}()
 
-	time.Sleep(50 * time.Millisecond)
-
 	// 1. Request lease for ambient env secret (GITHUB_TOKEN) via SPIFFE workload identity
-	conn, err := net.Dial("unix", sockPath)
-	if err != nil {
-		t.Fatalf("failed to dial daemon socket: %v", err)
-	}
+	conn := dialUnixSocketReady(t, sockPath)
 	defer conn.Close()
 
 	spiffeReq := protocol.LeaseRequest{
